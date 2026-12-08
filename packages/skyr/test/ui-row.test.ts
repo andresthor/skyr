@@ -43,7 +43,7 @@ const probe = toolRenderers<Args>(({ args, settled }): Row => {
   };
 });
 
-const plain = (lines: string[]) => lines.map(stripTerminalSequences);
+const plain = (lines: readonly string[]) => lines.map(stripTerminalSequences);
 
 describe("toolRenderers", () => {
   test("the call draws a running record, and the same row becomes the finished record when the result arrives, as one line", () => {

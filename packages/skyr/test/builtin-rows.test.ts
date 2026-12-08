@@ -45,7 +45,7 @@ const setUi = (ui: unknown) =>
     JSON.stringify({ ui }),
   );
 
-const plain = (lines: string[]) => lines.map(stripTerminalSequences);
+const plain = (lines: readonly string[]) => lines.map(stripTerminalSequences);
 
 function tree() {
   const cwd = scratchDir("rows");
@@ -572,7 +572,7 @@ describe("bash rows", () => {
         },
       ];
       for (const width of [20, 40, 86]) {
-        const screen = (lines: string[]) =>
+        const screen = (lines: readonly string[]) =>
           piScreen({ invalidate() {}, render: () => lines }, width);
         host.update({ content: text(value) }, true);
         expect(screen(host.lines(width)).crash).toBeUndefined();

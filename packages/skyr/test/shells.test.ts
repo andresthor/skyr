@@ -679,7 +679,7 @@ const SNAPSHOT: ShellSnapshot = {
 
 const DELIVERY = `[background job "sleep 40; echo done" (id ab12cd34): exited with code 0 after 40s. Log: /jobs/ab12cd34/out.log. Do not poll.]\nLast output:\nthe tail of the job's output`;
 
-const screenOf = (lines: string[]) =>
+const screenOf = (lines: readonly string[]) =>
   lines.map((line) => stripTerminalSequences(line).trimEnd());
 
 describe("the transcript", () => {

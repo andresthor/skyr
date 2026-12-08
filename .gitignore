@@ -11,3 +11,6 @@ node_modules/
 
 # OS metadata
 .DS_Store
+
+# Per-machine agent permissions (biome reads only this file, not global excludes)
+.claude/settings.local.json

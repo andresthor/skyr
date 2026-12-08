@@ -322,7 +322,7 @@ export const HOSTILE =
   "\u001b]52;c;cHduZWQ=\u0007evil\u202e漢字漢字🙂🙂 and more words";
 
 /** Rendered `lines` fit `width` and carry nothing the terminal would act on. */
-export function expectInert(lines: string[], width: number): void {
+export function expectInert(lines: readonly string[], width: number): void {
   for (const line of lines) {
     expect(visibleWidth(line)).toBeLessThanOrEqual(width);
     expect(line).not.toContain("\u001b]");

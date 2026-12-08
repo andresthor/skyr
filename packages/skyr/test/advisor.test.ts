@@ -643,7 +643,7 @@ describe("the row", () => {
     if (!tool) throw new Error("no advisor tool");
     return toolRowHost(tool, {});
   };
-  const shown = (lines: string[]) => lines.map(stripTerminalSequences);
+  const shown = (lines: readonly string[]) => lines.map(stripTerminalSequences);
 
   test("the row is one record: the model, the tokens and the time", async () => {
     const host = await hostFor();

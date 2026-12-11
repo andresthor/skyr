@@ -361,7 +361,7 @@ test("the chain is the highest hop delivered, and starts over when the user type
   await h.post({ hops: 2 });
   await h.inbox.scan();
   expect(h.inbox.chain()).toBe(3);
-  h.inbox.countSend("peer", "hi");
+  h.inbox.recordSend("peer", "hi");
   expect(h.inbox.sends()).toBe(1);
   await h.inbox.userTyped();
   expect(h.inbox.chain()).toBe(0);

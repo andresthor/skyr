@@ -3,8 +3,8 @@
  * applies the inbound policy, keeps held ones for the user, and hands accepted ones to Pi at a
  * moment the model reads them, never as a steer and never restarting a run the user stopped.
  * It also keeps what `send_peer` checks: the counts (chain, sends), which the user's prompt resets
- * with the receiving limits, and the texts it sent, kept for `REPEAT_MS` whatever the user types. Nothing here talks to Pi; the caller hands in how to send and the
- * session's state.
+ * with the receiving limits, and the texts it sent, kept for `REPEAT_MS` whatever the user types.
+ * Nothing here talks to Pi; the caller hands in how to send and the session's state.
  *
  * Only `.msg` files and the files this unit claimed are acted on. Any process of this user can
  * write into an inbox, so a state file left by an earlier runtime goes through the policy again.
@@ -32,7 +32,7 @@ import {
 const HOLD_MS = 24 * 60 * 60 * 1000;
 /** The most messages held at once; more are refused. */
 const MAX_HELD = 20;
-/** An identical text from one sender within this window is refused; a sender refuses its own first. */
+/** An identical text from one sender within this window is refused, by the sender before it writes and by the receiver. */
 export const REPEAT_MS = 10 * 60 * 1000;
 /** The most sender-and-text fingerprints kept for spotting repeats. */
 const MAX_RECENT = 1_000;
@@ -98,8 +98,8 @@ export interface PeerInbox {
   /** Messages this session sent since the user last typed. */
   sends(): number;
   /** Records a message this session sent to session `to`: counts it, and arms `sentRecently` for its text. */
-  countSend(to: string, text: string): void;
-  /** Whether this runtime sent `text` to session `to` within `REPEAT_MS`, so the receiver would refuse it. */
+  recordSend(to: string, text: string): void;
+  /** Whether this runtime sent `text` to session `to` within `REPEAT_MS`. */
   sentRecently(to: string, text: string): boolean;
   /** Messages waiting for the user's decision, oldest first. */
   held(): readonly Held[];
@@ -237,7 +237,7 @@ export function createPeerInbox(o: {
   let accepted: Taken[] = [];
   /** Handed to Pi by this runtime and not yet found in the session's entries. */
   const inFlight = new Map<string, Taken>();
-  const received = recentPairs();
+  const receivedPairs = recentPairs();
   const sentPairs = recentPairs();
   const blockers = new Set<"dialog" | "review">();
   let running = false;
@@ -257,8 +257,8 @@ export function createPeerInbox(o: {
 
   /** Records the frame's sender and text; true when seen within `REPEAT_MS`. */
   function repeated(frame: Frame, now: number): boolean {
-    if (received.has(frame.from.sessionId, frame.text, now)) return true;
-    received.add(frame.from.sessionId, frame.text, now);
+    if (receivedPairs.has(frame.from.sessionId, frame.text, now)) return true;
+    receivedPairs.add(frame.from.sessionId, frame.text, now);
     return false;
   }
 
@@ -575,7 +575,7 @@ export function createPeerInbox(o: {
     },
     chain: () => chain,
     sends: () => sent,
-    countSend(to, text) {
+    recordSend(to, text) {
       sent++;
       sentPairs.add(to, text, Date.now());
     },

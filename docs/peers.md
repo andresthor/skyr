@@ -48,10 +48,10 @@ Two agents can answer each other forever. These limits reset when you type a pro
 - a session takes at most 20 without asking; past that it holds the rest.
 
 The same text from the same sender within 10 minutes is refused, typed prompt or not. The sender
-refuses its own repeat before it writes; one can still be refused on arrival (the sender
-reloaded meanwhile, or the receiver took the first one late), and the receiving session's user
-is told. A sender only learns that a message was
-queued, never whether it was delivered.
+refuses its own repeat before it writes, even when the receiver refused the first copy for
+another reason. A repeat can still reach the receiver (the sender reloaded meanwhile, or the
+receiver took the first one late); it is dropped there, and the receiving session's user is
+told. A sender only learns that a message was queued, never whether it was delivered.
 
 A message is at most 20,000 characters; at most 20 messages are held; a sender stops when the
 receiver has 50 it has not dealt with.

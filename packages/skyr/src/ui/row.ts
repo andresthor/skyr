@@ -270,8 +270,8 @@ function guarded(member: Member, width: number): string[] {
 
 /**
  * A block: its head line, then the lead's record and the rows after it, indented under it, as
- * many as fit the budget. A row the host drew keeps its own result row below it, so it is never
- * drawn inside a block: a lead the host drew draws alone, and one after the lead ends the block.
+ * many as fit the budget. A row that stands alone (`Member.standsAlone`) is never drawn inside a
+ * block: such a lead draws alone, and one after the lead ends the block.
  */
 function blockLines(
   theme: Theme,
@@ -282,14 +282,14 @@ function blockLines(
 ): string[] {
   const inner = Math.max(0, width - BLOCK_INDENT);
   const first = guarded(lead, inner);
-  if (lead.hosted()) return guarded(lead, width);
+  if (lead.standsAlone()) return guarded(lead, width);
   const budget = blockBudget(process.stdout.rows);
   const body = [first];
   const heads = [lead.head()];
   let used = 1 + first.length;
   for (const { member, claim } of after) {
     const lines = guarded(member, inner);
-    if (member.hosted() || used + lines.length > budget) break;
+    if (member.standsAlone() || used + lines.length > budget) break;
     claim();
     body.push(lines);
     heads.push(member.head());
@@ -420,7 +420,10 @@ export function toolRenderers<Args>(
       const member: Member = {
         draw: alone,
         head: () => head,
-        hosted: () => wasHosted,
+        standsAlone: () =>
+          wasHosted ||
+          (state.settled?.content.some((part) => part.type === "image") ??
+            false),
       };
       // An export draws each call once, outside any frame, so its rows never take part in blocks
       const live = steps && !isExport(context) ? steps : undefined;

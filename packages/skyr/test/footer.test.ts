@@ -4,7 +4,7 @@
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type {
   ExtensionContext,
   ExtensionUIContext,
@@ -385,6 +385,34 @@ test("turns count the branch's user messages, not another branch's", async () =>
   manager.branch(first);
   await parent.session.prompt("go");
   expect(lines()[0]).toContain("2 turns");
+});
+
+test("a turn counts an extension message the model answered once stopped, not one read mid-run or ahead of a prompt", async () => {
+  const { parent, lines } = await tuiSession();
+  const manager = parent.session.sessionManager;
+  manager.appendMessage(userMessage("one"));
+  manager.appendMessage(
+    fauxAssistantMessage([fauxToolCall("read", { path: "x" })], {
+      stopReason: "toolUse",
+    }),
+  );
+  manager.appendMessage({
+    role: "toolResult",
+    toolCallId: "t",
+    toolName: "read",
+    content: [{ type: "text", text: "x" }],
+    isError: false,
+    timestamp: 0,
+  });
+  manager.appendCustomMessageEntry("skyr-peer", "read mid-run", true);
+  manager.appendMessage(fauxAssistantMessage("answered one"));
+  manager.appendCustomMessageEntry("skyr-peer", "woke it", true);
+  manager.appendMessage(fauxAssistantMessage("answered the peer"));
+  manager.appendCustomMessageEntry("skyr-peer", "ahead of a prompt", true);
+  manager.appendMessage(userMessage("two"));
+  manager.appendMessage(fauxAssistantMessage("answered two"));
+  await parent.session.prompt("go");
+  expect(lines()[0]).toContain("4 turns");
 });
 
 test("context reads ? after a compaction", async () => {

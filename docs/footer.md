@@ -3,7 +3,8 @@
 skyr replaces Pi's footer in the terminal UI, in up to three lines.
 
 - **First:** the context window's use as a percentage, a meter and tokens over the window; the
-  session's turns and cost; the model and its thinking level; the profile (the agent dir's parent:
+  session's turns (prompts you typed, and messages from peers or background runs the model
+  answered after it had stopped) and cost; the model and its thinking level; the profile (the agent dir's parent:
   `experimental`, or `pi` for `~/.pi/agent`) and the time. The cost is Pi's own total plus the usage
   of background subagent runs delivered into the session, which Pi leaves out.
 - **Second:** the directory, git branch and session name; the token totals (`↑` input, `↓` output,

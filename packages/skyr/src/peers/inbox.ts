@@ -2,8 +2,8 @@
  * One session's receiving side of peer messaging: it takes messages from the session's inbox,
  * applies the inbound policy, keeps held ones for the user, and hands accepted ones to Pi at a
  * moment the model reads them, never as a steer and never restarting a run the user stopped.
- * It also keeps the counts `send_peer` checks (chain, sends), which the user's prompt resets
- * with the receiving limits. Nothing here talks to Pi; the caller hands in how to send and the
+ * It also keeps what `send_peer` checks: the counts (chain, sends), which the user's prompt resets
+ * with the receiving limits, and the texts it sent, kept for `REPEAT_MS` whatever the user types. Nothing here talks to Pi; the caller hands in how to send and the
  * session's state.
  *
  * Only `.msg` files and the files this unit claimed are acted on. Any process of this user can
@@ -32,8 +32,8 @@ import {
 const HOLD_MS = 24 * 60 * 60 * 1000;
 /** The most messages held at once; more are refused. */
 const MAX_HELD = 20;
-/** An identical text from one sender within this window is refused. */
-const REPEAT_MS = 10 * 60 * 1000;
+/** An identical text from one sender within this window is refused; a sender refuses its own first. */
+export const REPEAT_MS = 10 * 60 * 1000;
 /** The most sender-and-text fingerprints kept for spotting repeats. */
 const MAX_RECENT = 1_000;
 /** The most messages delivered without asking between two prompts the user typed. */
@@ -97,8 +97,10 @@ export interface PeerInbox {
   chain(): number;
   /** Messages this session sent since the user last typed. */
   sends(): number;
-  /** Counts a message this session sent. */
-  countSend(): void;
+  /** Records a message this session sent to session `to`: counts it, and arms `sentRecently` for its text. */
+  countSend(to: string, text: string): void;
+  /** Whether this runtime sent `text` to session `to` within `REPEAT_MS`, so the receiver would refuse it. */
+  sentRecently(to: string, text: string): boolean;
   /** Messages waiting for the user's decision, oldest first. */
   held(): readonly Held[];
   /** Accepted messages kept for the user's next prompt by a pause. */
@@ -196,6 +198,25 @@ function coalesced(fn: () => Promise<void>): () => Promise<void> {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** Fingerprints of a pair of strings seen within `REPEAT_MS`, at most `MAX_RECENT` of them. */
+function recentPairs() {
+  const seen = new Map<string, number>();
+  const keyOf = (a: string, b: string) =>
+    createHash("sha256").update(`${a}\0${b}`).digest("base64");
+  return {
+    has(a: string, b: string, now: number): boolean {
+      for (const [key, at] of seen) if (now - at > REPEAT_MS) seen.delete(key);
+      return seen.has(keyOf(a, b));
+    },
+    add(a: string, b: string, now: number): void {
+      seen.set(keyOf(a, b), now);
+      // Insertion order: the first key is the oldest
+      if (seen.size > MAX_RECENT)
+        seen.delete(seen.keys().next().value as string);
+    },
+  };
+}
+
 export function createPeerInbox(o: {
   root: string;
   sessionId: string;
@@ -216,7 +237,8 @@ export function createPeerInbox(o: {
   let accepted: Taken[] = [];
   /** Handed to Pi by this runtime and not yet found in the session's entries. */
   const inFlight = new Map<string, Taken>();
-  const recent = new Map<string, number>();
+  const received = recentPairs();
+  const sentPairs = recentPairs();
   const blockers = new Set<"dialog" | "review">();
   let running = false;
   let atBoundary = false;
@@ -233,18 +255,10 @@ export function createPeerInbox(o: {
   /** What a scan tells the user, said once per scan. */
   const told = { refused: [] as string[], held: [] as string[] };
 
-  /** Records the frame's sender and text, keeping at most `MAX_RECENT`; true when seen within `REPEAT_MS`. */
+  /** Records the frame's sender and text; true when seen within `REPEAT_MS`. */
   function repeated(frame: Frame, now: number): boolean {
-    for (const [key, at] of recent)
-      if (now - at > REPEAT_MS) recent.delete(key);
-    const key = createHash("sha256")
-      .update(`${frame.from.sessionId}\0${frame.text}`)
-      .digest("base64");
-    if (recent.has(key)) return true;
-    recent.set(key, now);
-    // Insertion order: the first key is the oldest
-    if (recent.size > MAX_RECENT)
-      recent.delete(recent.keys().next().value as string);
+    if (received.has(frame.from.sessionId, frame.text, now)) return true;
+    received.add(frame.from.sessionId, frame.text, now);
     return false;
   }
 
@@ -561,9 +575,11 @@ export function createPeerInbox(o: {
     },
     chain: () => chain,
     sends: () => sent,
-    countSend() {
+    countSend(to, text) {
       sent++;
+      sentPairs.add(to, text, Date.now());
     },
+    sentRecently: (to, text) => sentPairs.has(to, text, Date.now()),
     held: () =>
       held.map(({ frame }) => ({
         id: frame.id,

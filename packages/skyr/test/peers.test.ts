@@ -236,6 +236,22 @@ test("peers started together show different ids, and the id shown reaches that p
   );
 });
 
+test("the same text to the same peer within 10 minutes is refused by the sender, before anything is written", async () => {
+  const { parent, results } = await sender();
+  const peer = await livePeer(parent, { inbound: "accept" });
+  await parent.session.prompt("send build is green to planner");
+  await parent.session.prompt("send build is green to planner");
+  await parent.session.prompt("send build is red to planner");
+  expect(results[0]).toMatch(/^Queued/);
+  expect(results[1]).toMatch(
+    /you sent this same text to "planner" within the last 10 minutes/,
+  );
+  expect(results[2]).toMatch(/^Queued/);
+  expect(
+    readdirSync(join(rootOf(parent), "inbox", peer.sessionId)),
+  ).toHaveLength(2);
+});
+
 test("a held message reaches the model only after the user delivers it from /peers, and then once", async () => {
   const settled = settles();
   const choices: string[] = [];

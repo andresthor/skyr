@@ -25,7 +25,7 @@ import {
 } from "../ui/row.js";
 import type { Steps } from "../ui/steps.js";
 import { clip, describeCause, oneLine, quoted } from "../ui/text.js";
-import { createPeerInbox, type PeerInbox, unread } from "./inbox.js";
+import { createPeerInbox, type PeerInbox, REPEAT_MS, unread } from "./inbox.js";
 import {
   type Frame,
   INBOUND,
@@ -327,6 +327,10 @@ export function registerPeers(
         throw new Error(
           `send_peer: ${quoted(target.name, 60)} refuses peer messages. Tell the user if it matters; do not retry.`,
         );
+      if (inbox.sentRecently(target.sessionId, text))
+        throw new Error(
+          `send_peer: you sent this same text to ${quoted(target.name, 60)} within the last ${REPEAT_MS / 60_000} minutes; a receiver refuses a repeat from the same sender. Do not resend it; if something changed, say what.`,
+        );
       const queued = await onDisk("send_peer", () =>
         scanInbox(root, target.sessionId),
       );
@@ -344,10 +348,10 @@ export function registerPeers(
         text,
       };
       await onDisk("send_peer", () => postMessage(root, frame));
-      inbox.countSend();
+      inbox.countSend(target.sessionId, text);
       const outcome =
         target.inbound === "hold"
-          ? `${quoted(target.name, 60)} holds peer messages until its user approves each one; you will not be told whether they do.`
+          ? `${quoted(target.name, 60)} holds peer messages until its user approves each one, unless its limits refuse this one (repeats, how many are held); you are not told either way.`
           : `${quoted(target.name, 60)} accepts peer messages: unless its limits refuse this one (repeats, chain length, rate), it reads it at its next step, or starts a turn if idle. You are not told when it has read it.`;
       return {
         content: [

@@ -40,13 +40,18 @@ deliver from `/peers` meanwhile too.
 
 ## Limits
 
-Two agents can answer each other forever. Every limit below resets when you type a prompt:
+Two agents can answer each other forever. These limits reset when you type a prompt:
 
 - a chain of peer messages stops at 8: a model asked to send the ninth is told to stop and
   report to you;
 - a session sends at most 20 peer messages;
-- a session takes at most 20 without asking; past that it holds the rest;
-- the same text from the same sender within 10 minutes is refused.
+- a session takes at most 20 without asking; past that it holds the rest.
+
+The same text from the same sender within 10 minutes is refused, typed prompt or not. The sender
+refuses its own repeat before it writes; one can still be refused on arrival (the sender
+reloaded meanwhile, or the receiver took the first one late), and the receiving session's user
+is told. A sender only learns that a message was
+queued, never whether it was delivered.
 
 A message is at most 20,000 characters; at most 20 messages are held; a sender stops when the
 receiver has 50 it has not dealt with.

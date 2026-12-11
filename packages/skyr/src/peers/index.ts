@@ -41,6 +41,7 @@ import {
   reap,
   removeOwnRecord,
   scanInbox,
+  shortId,
   writeRecord,
 } from "./store.js";
 
@@ -77,7 +78,7 @@ async function onDisk<T>(tool: string, work: () => Promise<T>): Promise<T> {
 const SendParams = Type.Object({
   to: Type.String({
     description:
-      "The peer's name as list_peers shows it, or the start of its session id (4 characters or more).",
+      "The peer's name or session id as list_peers shows it; any run of 4 or more characters of its full session id also does.",
   }),
   message: Type.String({
     description: `What to tell the peer, as plain text; at most ${MAX_TEXT} characters. Name what you want back, if anything.`,
@@ -96,10 +97,10 @@ interface Active {
   record: PeerRecord;
 }
 
-/** The name a session goes by: its Pi name, else its folder and the start of its id. */
+/** The name a session goes by: its Pi name, else its folder and the end of its id. */
 const nameOf = (name: string | undefined, cwd: string, sessionId: string) =>
   oneLine(
-    name?.trim() || `${basename(cwd) || "pi"}-${sessionId.slice(0, 4)}`,
+    name?.trim() || `${basename(cwd) || "pi"}-${sessionId.slice(-4)}`,
     60,
   );
 
@@ -149,27 +150,34 @@ async function isLive(record: PeerRecord, self: string): Promise<boolean> {
 }
 
 function peerLine(r: PeerRecord): string {
-  return `- ${quoted(r.name, 60)} (session ${r.sessionId.slice(0, 8)}) in ${quoted(r.cwd, 200)}: ${r.status}, ${policyWords[r.inbound]}`;
+  return `- ${quoted(r.name, 60)} (session ${shortId(r.sessionId)}) in ${quoted(r.cwd, 200)}: ${r.status}, ${policyWords[r.inbound]}`;
 }
 
-/** The one live peer `to` names: an exact name, else a unique session id prefix of 4 or more. */
+/**
+ * The one live peer `to` names: its name or its session id, whole or as shown, else a unique part
+ * of its session id of 4 characters or more.
+ */
 function resolve(peers: readonly PeerRecord[], to: string): PeerRecord {
-  const byName = peers.filter((p) => p.name === to);
+  const exact = peers.filter(
+    (p) => p.name === to || p.sessionId === to || shortId(p.sessionId) === to,
+  );
   const matches =
-    byName.length > 0
-      ? byName
+    exact.length > 0
+      ? exact
       : to.length >= 4
-        ? peers.filter((p) => p.sessionId.startsWith(to))
+        ? peers.filter((p) => p.sessionId.includes(to))
         : [];
   if (matches.length === 1) return matches[0] as PeerRecord;
+  if (matches.length > 1)
+    throw new Error(
+      `send_peer: ${quoted(to, 60)} names ${matches.length} peers; pass one of their full session ids: ${matches.map((p) => `${quoted(p.sessionId, 128)} (${quoted(p.name, 60)})`).join(", ")}.`,
+    );
   const listing =
     peers.length === 0
       ? "No other session is live; nobody can be messaged."
       : `Live peers:\n${peers.map(peerLine).join("\n")}`;
   throw new Error(
-    matches.length === 0
-      ? `send_peer: no live peer is called ${quoted(to, 60)}. ${listing}`
-      : `send_peer: ${quoted(to, 60)} names ${matches.length} peers; pass a session id prefix instead. ${listing}`,
+    `send_peer: no live peer is called ${quoted(to, 60)}. ${listing}`,
   );
 }
 
@@ -263,7 +271,7 @@ export function registerPeers(
         )
       ).filter((p) => p.sessionId !== own.sessionId);
       const text = [
-        `You are ${quoted(own.name, 60)} (session ${own.sessionId.slice(0, 8)}); this session ${policyWords[own.inbound]}.`,
+        `You are ${quoted(own.name, 60)} (session ${shortId(own.sessionId)}); this session ${policyWords[own.inbound]}.`,
         peers.length === 0
           ? "No other session is live."
           : `Live peers:\n${peers.map(peerLine).join("\n")}`,

@@ -119,7 +119,7 @@ test("a terminal session publishes its record, lists live peers and forgets dead
   await livePeer(parent, { pid: 999_999, name: "gone" });
   await parent.session.prompt("go");
   expect(listed).toContain('"planner"');
-  expect(listed).toContain(peer.sessionId.slice(0, 8));
+  expect(listed).toContain(peer.sessionId.slice(-8));
   expect(listed).not.toContain("gone");
   expect(listed).toMatch(/this session holds peer messages/);
   expect(readdirSync(join(rootOf(parent), "sessions")).sort()).toEqual(
@@ -184,6 +184,56 @@ test("a whole /peers verb offers no completion, so Enter runs the command instea
   expect(await complete("ac")).toEqual([{ value: "accept", label: "accept" }]);
   expect(await complete("accept")).toBeNull();
   expect(await complete("hold ")).toBeNull();
+});
+
+/** A parent whose model sends each prompt "send <text> to <peer>" as a `send_peer`, and records results. */
+async function sender() {
+  const results: string[] = [];
+  let listed = "";
+  const parent = await parentSession({
+    mode: "tui",
+    respond: (context) => {
+      const last = context.messages.at(-1)!;
+      if (last.role === "toolResult") {
+        if (textOf(last).startsWith("You are")) listed = textOf(last);
+        else results.push(textOf(last));
+        return done();
+      }
+      if (textOf(last) === "list")
+        return fauxAssistantMessage([
+          fauxToolCall("list_peers", {}, { id: randomUUID() }),
+        ]);
+      const [, message = "", to = ""] =
+        /^send (.*) to (.*)$/.exec(textOf(last)) ?? [];
+      return fauxAssistantMessage([
+        fauxToolCall("send_peer", { to, message }, { id: randomUUID() }),
+      ]);
+    },
+  });
+  return { parent, results, listed: () => listed };
+}
+
+test("peers started together show different ids, and the id shown reaches that peer", async () => {
+  const { parent, results, listed } = await sender();
+  const start = "01a264e2-1f00-7000-8000";
+  const first = await livePeer(parent, { sessionId: `${start}-aaaaaaaa1111` });
+  const second = await livePeer(parent, {
+    sessionId: `${start}-bbbbbbbb2222`,
+  });
+  await parent.session.prompt("list");
+  expect(listed()).toContain("(session aaaa1111)");
+  expect(listed()).toContain("(session bbbb2222)");
+
+  await parent.session.prompt("send hello to bbbb2222");
+  expect(results.at(-1)).toMatch(/^Queued/);
+  const inbox = (id: string) => join(rootOf(parent), "inbox", id);
+  expect(readdirSync(inbox(second.sessionId))).toHaveLength(1);
+  expect(existsSync(inbox(first.sessionId))).toBe(false);
+
+  await parent.session.prompt("send hello to 01a264e2");
+  expect(results.at(-1)).toMatch(
+    /names 2 peers; pass one of their full session ids: .*aaaaaaaa1111.*bbbbbbbb2222/,
+  );
 });
 
 test("a held message reaches the model only after the user delivers it from /peers, and then once", async () => {

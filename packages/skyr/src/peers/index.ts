@@ -295,6 +295,8 @@ export function registerPeers(
     ],
     parameters: SendParams,
     exposure: "model-only",
+    // Its limits read counts that a call raises only after its awaits; parallel calls would all pass
+    executionMode: "sequential",
     prepareLoadout: () =>
       active ? undefined : { hiddenDeclarations: ["send_peer"] },
     async execute(_id, params) {
@@ -329,7 +331,7 @@ export function registerPeers(
         );
       if (inbox.sentRecently(target.sessionId, text))
         throw new Error(
-          `send_peer: you sent this same text to ${quoted(target.name, 60)} within the last ${REPEAT_MS / 60_000} minutes; a receiver refuses a repeat from the same sender. Do not resend it; if something changed, say what.`,
+          `send_peer: you sent this same text to ${quoted(target.name, 60)} within the last ${REPEAT_MS / 60_000} minutes; a repeat is not sent again. Do not resend it; if something changed, say what, or tell the user.`,
         );
       const queued = await onDisk("send_peer", () =>
         scanInbox(root, target.sessionId),
@@ -348,7 +350,7 @@ export function registerPeers(
         text,
       };
       await onDisk("send_peer", () => postMessage(root, frame));
-      inbox.countSend(target.sessionId, text);
+      inbox.recordSend(target.sessionId, text);
       const outcome =
         target.inbound === "hold"
           ? `${quoted(target.name, 60)} holds peer messages until its user approves each one, unless its limits refuse this one (repeats, how many are held); you are not told either way.`

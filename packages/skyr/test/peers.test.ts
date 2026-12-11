@@ -234,6 +234,14 @@ test("peers started together show different ids, and the id shown reaches that p
   expect(results.at(-1)).toMatch(
     /names 2 peers; pass one of their full session ids: .*aaaaaaaa1111.*bbbbbbbb2222/,
   );
+
+  await parent.session.prompt(`send by full id to ${first.sessionId}`);
+  await parent.session.prompt("send by part to aaaa111");
+  expect(results.slice(-2).every((r) => r.startsWith("Queued"))).toBe(true);
+  expect(readdirSync(inbox(first.sessionId))).toHaveLength(2);
+
+  await parent.session.prompt("send short to aaa");
+  expect(results.at(-1)).toMatch(/no live peer is called "aaa"/);
 });
 
 test("the same text to the same peer within 10 minutes is refused by the sender, before anything is written", async () => {
@@ -250,6 +258,42 @@ test("the same text to the same peer within 10 minutes is refused by the sender,
   expect(
     readdirSync(join(rootOf(parent), "inbox", peer.sessionId)),
   ).toHaveLength(2);
+
+  const other = await livePeer(parent, { name: "reviewer" });
+  await parent.session.prompt("send build is green to reviewer");
+  expect(results[3]).toMatch(/^Queued/);
+  expect(
+    readdirSync(join(rootOf(parent), "inbox", other.sessionId)),
+  ).toHaveLength(1);
+});
+
+test("two identical sends in one reply: the second is refused, so only one is queued", async () => {
+  const parent = await parentSession({
+    mode: "tui",
+    respond: (context) => {
+      const last = context.messages.at(-1)!;
+      if (last.role === "toolResult") return done();
+      const call = () =>
+        fauxToolCall(
+          "send_peer",
+          { to: "planner", message: "build is green" },
+          { id: randomUUID() },
+        );
+      return fauxAssistantMessage([call(), call()]);
+    },
+  });
+  const peer = await livePeer(parent, { inbound: "accept" });
+  await parent.session.prompt("go");
+  const texts = parent.session.messages
+    .filter((m) => m.role === "toolResult")
+    .map((m) => textOf(m));
+  expect(texts.filter((t) => t.startsWith("Queued"))).toHaveLength(1);
+  expect(
+    texts.filter((t) => t.includes("a repeat is not sent again")),
+  ).toHaveLength(1);
+  expect(
+    readdirSync(join(rootOf(parent), "inbox", peer.sessionId)),
+  ).toHaveLength(1);
 });
 
 test("a held message reaches the model only after the user delivers it from /peers, and then once", async () => {

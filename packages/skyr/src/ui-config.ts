@@ -1,13 +1,13 @@
 /**
  * The `ui` section of `skyr.json`: what skyr draws in Pi's terminal UI. At the root, not under
- * `ui/`, because it reads `config.ts`'s settings machinery — its consumers are chrome and the
- * builtin rows.
+ * `ui/`, because it reads `config.ts`'s settings machinery — its consumers are chrome, the
+ * builtin rows and the transcript's blocks.
  */
 import { readSkyrSection } from "./config.js";
 import { isRecord } from "./guards.js";
 import { quoted } from "./ui/text.js";
 
-const SETTINGS = ["footer", "builtinRows"] as const;
+const SETTINGS = ["footer", "builtinRows", "blocks"] as const;
 type Setting = (typeof SETTINGS)[number];
 
 /**
@@ -17,17 +17,19 @@ type Setting = (typeof SETTINGS)[number];
 export async function readUiSettings(): Promise<{
   footer: boolean;
   builtinRows: boolean;
+  blocks: boolean;
   problems: string[];
 }> {
   const raw = await readSkyrSection("ui");
   if (raw === undefined)
-    return { footer: true, builtinRows: true, problems: [] };
+    return { footer: true, builtinRows: true, blocks: true, problems: [] };
   if (!isRecord(raw))
     return {
       footer: true,
       builtinRows: true,
+      blocks: true,
       problems: [
-        'skyr.json: ui must be an object like {"footer": true, "builtinRows": true}; using defaults',
+        'skyr.json: ui must be an object like {"footer": true, "builtinRows": true, "blocks": true}; using defaults',
       ],
     };
   const problems: string[] = [];
@@ -42,5 +44,10 @@ export async function readUiSettings(): Promise<{
       problems.push(`skyr.json: ui.${key} must be true or false; using true`);
     return value !== false;
   };
-  return { footer: on("footer"), builtinRows: on("builtinRows"), problems };
+  return {
+    footer: on("footer"),
+    builtinRows: on("builtinRows"),
+    blocks: on("blocks"),
+    problems,
+  };
 }

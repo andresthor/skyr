@@ -74,7 +74,7 @@ What changes on your screen:
 
 | Piece | What it does | Details |
 | --- | --- | --- |
-| Editor | a working line with a spinner, the running tool and the interrupt key; `/reload` keeps the draft and refills ↑ history | [docs/editor.md](docs/editor.md) |
+| Editor | a working line with a spinner, the run's time and the interrupt key; `/reload` keeps the draft and refills ↑ history | [docs/editor.md](docs/editor.md) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it | [docs/subagents.md](docs/subagents.md) |
 | Footer | context meter, turns and cost, token totals, per-provider spend | [docs/footer.md](docs/footer.md) |
@@ -94,13 +94,13 @@ Everything lives in `<agentDir>/skyr.json` — `<agentDir>` is the agent dir Pi 
 {
   "advisor": { "model": "corti/corti-s1-beta" },
   "voice": { "language": "en-US", "keyterms": ["TypeScript"] },
-  "ui": { "footer": true, "builtinRows": true }
+  "ui": { "footer": true, "builtinRows": true, "blocks": true }
 }
 ```
 
 - [`advisor`](docs/advisor.md) — off until a model is named; every call sends the whole branch to that model's provider.
 - [`voice`](docs/voice.md) — language, keyterms, replacements and Corti formatting rules; `CORTI_*` credentials come from the environment.
-- [`ui`](docs/footer.md) — give Pi's footer and rows back with `false` values. See also [built-in rows](docs/tool-rows.md).
+- [`ui`](docs/footer.md) — give Pi's footer, rows and transcript back with `false` values. See also [built-in rows and blocks](docs/tool-rows.md).
 
 &nbsp;
 

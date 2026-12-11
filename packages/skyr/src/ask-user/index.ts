@@ -20,6 +20,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { clip, oneLine, quoted, sanitize } from "../ui/text.js";
 import {
   ANSWER_CHARS,
@@ -378,7 +379,7 @@ async function inDialog(
   return answers;
 }
 
-export function registerAskUser(pi: ExtensionAPI): void {
+export function registerAskUser(pi: ExtensionAPI, steps: Steps): void {
   // prepareLoadout gets no ctx, so it reads the mode session_start cached
   let mode: ExtensionContext["mode"] | undefined;
   const take = dialogQueue();
@@ -432,6 +433,6 @@ export function registerAskUser(pi: ExtensionAPI): void {
       }
     },
 
-    ...toolRenderers<Static<typeof Params>>(askRow),
+    ...toolRenderers<Static<typeof Params>>(askRow, undefined, steps),
   });
 }

@@ -30,6 +30,7 @@ import { loadPi } from "../src/pi.js";
 import { type ShellsDeps, wireShells } from "../src/shells/index.js";
 import { identify } from "../src/shells/job.js";
 import { registerWebFetch } from "../src/tools/web-fetch.js";
+import { Steps } from "../src/ui/steps.js";
 import { textOf, widgetHost } from "./session.js";
 
 /** A bar that draws nothing, for a test that does not look at it. */
@@ -85,6 +86,7 @@ export function shellsWith(
       await loadPi(),
       (await identify(process.pid))?.token,
       bar,
+      new Steps(() => false),
       deps,
     );
   };

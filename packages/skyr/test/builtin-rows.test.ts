@@ -10,6 +10,8 @@ import { loadPi } from "../src/pi.js";
 import { editRenderers } from "../src/tools/builtin/files.js";
 import { grepView } from "../src/tools/builtin/search.js";
 import { registerBuiltinRows } from "../src/tools/builtin-rows.js";
+import { registerTranscript } from "../src/transcript.js";
+import { Steps } from "../src/ui/steps.js";
 import { scratchDir } from "./session.js";
 import {
   BUILTIN_TOOLS,
@@ -17,6 +19,7 @@ import {
   builtinHost,
   CORPUS,
   exportedRows,
+  htmlRender,
   piExport,
   piRenderers,
   piScreen,
@@ -29,15 +32,65 @@ import {
 
 type Resolver = Parameters<ExtensionAPI["registerToolRenderer"]>[0];
 
-/** skyr's registration against a stand-in for the part of `pi` it uses. */
-async function registered(): Promise<Resolver[]> {
+type Handler = (event: never, ctx: never) => unknown;
+
+/** skyr's registration against a stand-in for the part of `pi` it uses; `emit` fires what it subscribed to. */
+async function registeredWithEvents() {
   const resolvers: Resolver[] = [];
-  await registerBuiltinRows(
-    { registerToolRenderer: (r: Resolver) => resolvers.push(r) } as never,
-    await loadPi(),
-  );
-  return resolvers;
+  const handlers = new Map<string, Handler[]>();
+  const pi = {
+    registerToolRenderer: (r: Resolver) => resolvers.push(r),
+    registerMarkdownTransformer: () => {},
+    on: (event: string, handler: Handler) =>
+      handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+  } as never;
+  const transcript = registerTranscript(pi);
+  await transcript.ready;
+  await registerBuiltinRows(pi, await loadPi(), transcript.steps);
+  const emit = (event: string, payload: unknown, ctx?: unknown) => {
+    for (const handler of handlers.get(event) ?? [])
+      handler(payload as never, ctx as never);
+  };
+  return { resolvers, emit };
 }
+
+async function registered(): Promise<Resolver[]> {
+  return (await registeredWithEvents()).resolvers;
+}
+
+let clock = 0;
+
+/** An assistant message holding these tool calls, after some words unless `words` is empty. */
+const assistantWith = (ids: string[], words = "looking") => ({
+  role: "assistant",
+  timestamp: ++clock,
+  content: [
+    ...(words ? [{ type: "text", text: words }] : []),
+    { type: "thinking", thinking: "hmm" },
+    ...ids.map((id) => ({ type: "toolCall", id, name: "grep", arguments: {} })),
+  ],
+});
+
+const userSays = (text: string) => ({
+  role: "user",
+  timestamp: ++clock,
+  content: text,
+});
+const resultOf = (id: string) => ({
+  role: "toolResult",
+  toolCallId: id,
+  timestamp: ++clock,
+  content: [],
+});
+
+/** A session context whose branch is these entries. */
+const branchOf = (...messages: unknown[]) => ({
+  sessionManager: {
+    getBranch: () => messages.map((message) => ({ type: "message", message })),
+  },
+  mode: "tui",
+  ui: { setHiddenThinkingLabel() {} },
+});
 
 const setUi = (ui: unknown) =>
   writeFileSync(
@@ -299,7 +352,9 @@ describe("grep, find and ls rows", () => {
       })),
     );
     const html = await piExport(async (pi) => {
-      await registerBuiltinRows(pi, await loadPi());
+      const transcript = registerTranscript(pi);
+      await transcript.ready;
+      await registerBuiltinRows(pi, await loadPi(), transcript.steps);
     }, calls);
     const rows = exportedRows(html);
     // call-0 is the grep and call-1 the find; the template draws no others here
@@ -351,7 +406,7 @@ describe("bash rows", () => {
   const row = async (args: Record<string, unknown>) =>
     builtinHost("bash", args, await registered());
 
-  test("a running row shows the last three lines of the output so far, and starts no interval, then a final one keeps them", async () => {
+  test("collapsed, a running row is one line however much it prints and stays one line when it settles; expanded, it follows the last three lines; no interval starts", async () => {
     vi.useFakeTimers();
     onTestFinished(() => {
       vi.useRealTimers();
@@ -361,24 +416,64 @@ describe("bash rows", () => {
     expect(plain(host.lines(80))[1]).toMatch(/^ • bash {5}make +timeout 30s$/);
     host.update({ content: text("one\ntwo\n\nthree\nfour\nfive\n") }, true);
     expect(plain(host.lines(80)).slice(1)).toEqual([
+      expect.stringMatching(/^ • bash {5}make +timeout 30s$/),
+    ]);
+    host.expand(true);
+    expect(plain(host.lines(80)).slice(1)).toEqual([
       expect.stringMatching(/^ • bash {5}make/),
       "   │ three",
       "   │ four",
       "   │ five",
     ]);
+    host.expand(false);
     expect(vi.getTimerCount()).toBe(0);
     host.update({
       content: text("six\nseven\neight\nnine\n"),
       durationMs: 1200,
     });
+    // Settled, a success folds to its record, its output counted; expanded shows it
     expect(plain(host.lines(80)).slice(1)).toEqual([
-      expect.stringMatching(/^ ✓ bash {5}make +1\.2s$/),
+      expect.stringMatching(/^ ✓ bash {5}make +4 lines · 1\.2s$/),
+    ]);
+    host.expand(true);
+    expect(plain(host.lines(80)).slice(2)).toEqual([
       "   │ six",
       "   │ seven",
       "   │ eight",
       "   │ nine",
     ]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  test("a success that printed one short line says it on the record", async () => {
+    const cwd = tree();
+    const host = await row({ command: "grep -c x" });
+    host.update(await realTool("bash", { command: "echo 435" }, cwd));
+    const lines = plain(host.lines(80));
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(/^ ✓ bash {5}grep -c x +→ 435/);
+  });
+
+  test("one line too wide to say on the record is counted in the singular, by columns, not characters", async () => {
+    const cwd = tree();
+    for (const printed of ["x".repeat(41), "表".repeat(30)]) {
+      const host = await row({ command: "print" });
+      host.update(await realTool("bash", { command: `echo ${printed}` }, cwd));
+      expect(plain(host.lines(120))[1]).toMatch(/ 1 line$/);
+    }
+  });
+
+  test("under TERM=dumb the short output on the record is led by an ASCII arrow", async () => {
+    vi.stubEnv("TERM", "dumb");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    const cwd = tree();
+    const host = await row({ command: "grep -c x" });
+    host.update(await realTool("bash", { command: "echo 435" }, cwd));
+    const line = plain(host.lines(80))[1] ?? "";
+    expect(line).toContain("-> 435");
+    expect(line).not.toMatch(/[^\x20-\x7e]/);
   });
 
   test("a quiet success settles to one line, with no tail to keep", async () => {
@@ -449,11 +544,12 @@ describe("bash rows", () => {
         cwd,
       ),
     );
-    expect(plain(ok.lines(80))[1]).toMatch(/^ ✓ bash/);
-    expect(plain(ok.lines(80))[2]).toBe("   │ Command exited with code 9");
+    expect(plain(ok.lines(80))[1]).toMatch(
+      /^ ✓ bash .*→ Command exited with code 9/,
+    );
   });
 
-  test("a failed row shows the last three output lines under the count of the rest; expanded shows all", async () => {
+  test("a failed row with no line naming the reason shows its last three lines and a count of the rest; expanded shows all", async () => {
     const cwd = tree();
     const host = await row({ command: "seq" });
     host.update(await realTool("bash", { command: "seq 1 8; exit 2" }, cwd));
@@ -469,6 +565,29 @@ describe("bash rows", () => {
         .slice(2)
         .map((l) => l.slice(5)),
     ).toEqual(["1", "2", "3", "4", "5", "6", "7", "8"]);
+  });
+
+  test("a failed row starts at the line naming what went wrong, not at the boilerplate after it", async () => {
+    const host = await row({ command: "npm run lint" });
+    host.update({
+      content: text(
+        [
+          'npm error Missing script: "lint"',
+          "npm error",
+          "npm error Did you mean this?",
+          "npm error   npm link # Symlink a package folder",
+          "npm error",
+          "npm error To see a list of scripts, run:",
+          "npm error   npm run",
+          "",
+          "Command exited with code 1",
+        ].join("\n"),
+      ),
+      isError: true,
+    });
+    const lines = plain(host.lines(80)).slice(2);
+    expect(lines[0]).toBe('   │ npm error Missing script: "lint"');
+    expect(lines.at(-1)).toBe("   │ … 4 more lines");
   });
 
   test("a failed rail of 1000 lines hides the same count collapsed and expanded, and keeps the log path in reach", async () => {
@@ -547,7 +666,7 @@ describe("bash rows", () => {
       },
     });
     expect(plain(host.lines(80))[1]).toMatch(
-      /^ • bash & +pnpm dev +still running +707a40cb$/,
+      /^ • bash & +pnpm dev +moved to the background +707a40cb$/,
     );
   });
 
@@ -739,7 +858,11 @@ describe("read, write and edit rows", () => {
     let theme = "dark";
     const renderDiff = vi.fn((diff: string) => `<${theme}>${diff}`);
     const host = toolRowHost(
-      editRenderers(await piRenderers("edit"), renderDiff),
+      editRenderers(
+        await piRenderers("edit"),
+        renderDiff,
+        new Steps(() => false),
+      ),
       { path: "a.ts" },
     );
     host.update({
@@ -778,8 +901,10 @@ describe("read, write and edit rows", () => {
     host.update({ content: text("ok"), details: { diff, patch: "" } });
     const collapsed = plain(host.lines(80));
     expect(collapsed[1]).toMatch(/\+6 −4$/);
+    // Collapsed, only the changed lines: ten of them, six shown
     expect(collapsed).toHaveLength(2 + 6 + 1);
-    expect(collapsed.at(-1)).toBe("   │ … 6 more lines");
+    expect(collapsed.at(-1)).toBe("   │ … 4 more lines");
+    expect(collapsed.join("\n")).not.toContain("same");
     host.expand(true);
     expect(plain(host.lines(80))).toHaveLength(2 + 12);
   });
@@ -809,7 +934,28 @@ describe("read, write and edit rows", () => {
     );
   });
 
-  test("NO_COLOR and TERM=dumb emit no escape from an edit row, and no line of any edit row carries a background", async () => {
+  test("in colour, an added and a removed line each sit on a band as wide as the rail, and a context line on none", async () => {
+    const host = await builtinHost(
+      "edit",
+      { path: "a.ts" },
+      await registered(),
+    );
+    host.update({
+      content: text("ok"),
+      details: { diff: "-1 a\n+1 b\n 2 c" },
+    });
+    host.expand(true);
+    const lines = host.lines(80);
+    const at = (needle: string) =>
+      lines.find((line) => stripTerminalSequences(line).includes(needle)) ?? "";
+    expect(at("-1 a")).toMatch(BACKGROUND);
+    expect(at("+1 b")).toMatch(BACKGROUND);
+    expect(at(" 2 c")).not.toMatch(BACKGROUND);
+    // The band runs to the rail's end, not just under the text
+    expect(visibleWidth(at("+1 b"))).toBe(80 - 1);
+  });
+
+  test("NO_COLOR and TERM=dumb emit no escape and no background from an edit row", async () => {
     const diff = "-1 a\n+1 b\n 2 c";
     const draw = async () => {
       const host = await builtinHost(
@@ -821,7 +967,6 @@ describe("read, write and edit rows", () => {
       host.expand(true);
       return host.lines(80).join("\n");
     };
-    expect(await draw()).not.toMatch(BACKGROUND);
     for (const [name, value] of [
       ["NO_COLOR", "1"],
       ["TERM", "dumb"],
@@ -831,6 +976,7 @@ describe("read, write and edit rows", () => {
         vi.unstubAllEnvs();
       });
       const drawn = await draw();
+      expect(drawn).not.toMatch(BACKGROUND);
       if (name === "TERM") expect(drawn).not.toContain("\u001b");
       // NO_COLOR keeps bold and drops colour
       else expect(drawn).not.toMatch(COLOUR);
@@ -977,5 +1123,391 @@ describe("the fallback and the edges of the new rows", () => {
     const lines = plain(host.lines(80));
     expect(lines).toHaveLength(2 + 400 + 1);
     expect(lines.at(-1)).toBe("   │ … 500 more lines");
+  });
+});
+
+describe("rows of one model step", () => {
+  /** The rows of `ids`, each settled with a real grep, drawn top to bottom as Pi's chat stacks them. */
+  async function stacked(
+    resolvers: Resolver[],
+    ids: readonly string[],
+    cwd: string,
+  ) {
+    const args = { pattern: "needle", path: "src" };
+    const hosts = await Promise.all(
+      ids.map((toolCallId) =>
+        builtinHost("grep", args, resolvers, { toolCallId }),
+      ),
+    );
+    const result = await realTool("grep", args, cwd);
+    for (const host of hosts) host.update(result);
+    // Pi paints every row each frame; a row joins its block when it paints, so the second frame shows the blocks
+    return (width: number) => {
+      hosts.flatMap((h) => h.lines(width));
+      return plain(hosts.flatMap((h) => h.lines(width)));
+    };
+  }
+
+  test("a run in one step draws as one block: one blank row above, a head line saying what it did, the records indented under it", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_update", { message: assistantWith(["s1", "s2", "s3"]) });
+    const lines = (await stacked(resolvers, ["s1", "s2", "s3"], cwd))(80);
+    expect(lines).toHaveLength(5);
+    expect(lines[0]).toBe("");
+    expect(lines[1]).toBe(" ● Searched 3 patterns");
+    for (const line of lines.slice(2)) expect(line).toMatch(/^ {3}✓ grep /);
+  });
+
+  test("a lone call in its stretch is a block of one, with its head line", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["l1"]) });
+    const lines = (await stacked(resolvers, ["l1"], cwd))(80);
+    expect(lines.slice(0, 2)).toEqual(["", " ● Searched 1 pattern"]);
+    expect(lines[2]).toMatch(/^ {3}✓ grep /);
+  });
+
+  test("rows of different steps keep a blank row between them", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["a1"]) });
+    emit("message_end", { message: assistantWith(["b1"]) });
+    const lines = (await stacked(resolvers, ["a1", "b1"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("a call skyr does not draw splits the run: the rows on either side draw alone", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_update", { message: assistantWith(["f1", "foreign", "f3"]) });
+    const lines = (await stacked(resolvers, ["f1", "f3"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("a row whose step was never indexed draws alone", async () => {
+    const cwd = tree();
+    const { resolvers } = await registeredWithEvents();
+    const lines = (await stacked(resolvers, ["u1", "u2"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("session_start indexes the branch already saved, so a resumed session's step is one block", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit(
+      "session_start",
+      {},
+      branchOf({ role: "user", content: "go" }, assistantWith(["r1", "r2"])),
+    );
+    const lines = (await stacked(resolvers, ["r1", "r2"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(1);
+    expect(lines).toHaveLength(4);
+  });
+
+  test("a new session forgets the old index: its rows draw alone until they are indexed again", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["o1", "o2"]) });
+    emit("session_start", {}, branchOf());
+    const lines = (await stacked(resolvers, ["o1", "o2"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("messages without words continue the stretch: calls one message each, results between, draw as one block", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit(
+      "session_start",
+      {},
+      branchOf(
+        userSays("go"),
+        assistantWith(["c1"]),
+        resultOf("c1"),
+        assistantWith(["c2"], ""),
+        resultOf("c2"),
+        assistantWith(["c3"], ""),
+      ),
+    );
+    const lines = (await stacked(resolvers, ["c1", "c2", "c3"], cwd))(80);
+    expect(lines).toHaveLength(5);
+    expect(lines.filter((line) => line === "")).toHaveLength(1);
+  });
+
+  test("words between calls, or a user message, start a new stretch", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit(
+      "session_start",
+      {},
+      branchOf(
+        assistantWith(["w1"]),
+        assistantWith(["w2"], "now the tests"),
+        userSays("and then"),
+        assistantWith(["w3"], ""),
+      ),
+    );
+    const lines = (await stacked(resolvers, ["w1", "w2", "w3"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(3);
+  });
+
+  test("a streaming message that gains words after its first update starts its own stretch", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["g1"]) });
+    const streaming = assistantWith(["g2"], "");
+    emit("message_update", { message: streaming });
+    const said = {
+      ...streaming,
+      content: [{ type: "text", text: "next" }, ...streaming.content],
+    };
+    emit("message_update", { message: said });
+    const lines = (await stacked(resolvers, ["g1", "g2"], cwd))(80);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  /** Rows of `ids`, each a settled grep, and a frame that paints the given rows in order. */
+  async function rowsOf(resolvers: Resolver[], ids: readonly string[]) {
+    const cwd = tree();
+    const args = { pattern: "needle", path: "src" };
+    const result = await realTool("grep", args, cwd);
+    const hosts = new Map<string, Awaited<ReturnType<typeof builtinHost>>>();
+    for (const toolCallId of ids) {
+      const host = await builtinHost("grep", args, resolvers, { toolCallId });
+      host.update(result);
+      hosts.set(toolCallId, host);
+    }
+    return (shown: readonly string[] = ids, width = 80) =>
+      plain(shown.flatMap((id) => hosts.get(id)?.lines(width) ?? []));
+  }
+
+  test("a block stops growing at the terminal's height, so its head line stays on screen; the calls after it start a block of their own", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", {
+      message: assistantWith(["h1", "h2", "h3", "h4", "h5"]),
+    });
+    const rows = Object.getOwnPropertyDescriptor(process.stdout, "rows");
+    Object.defineProperty(process.stdout, "rows", {
+      value: 8,
+      configurable: true,
+    });
+    onTestFinished(() => {
+      if (rows) Object.defineProperty(process.stdout, "rows", rows);
+      else Reflect.deleteProperty(process.stdout, "rows");
+    });
+    const frame = await rowsOf(resolvers, ["h1", "h2", "h3", "h4", "h5"]);
+    frame();
+    const lines = frame();
+    const heads = lines.filter((line) => line.startsWith(" ● "));
+    expect(heads).toHaveLength(2);
+    // Half of eight rows: a head and three records, then the rest
+    expect(lines.indexOf(heads[1] ?? "")).toBe(1 + 1 + 3 + 1);
+  });
+
+  test("a row that joins after its lead painted asks Pi once for the frame in which the lead draws it", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["q1", "q2"]) });
+    const cwd = tree();
+    const args = { pattern: "needle", path: "src" };
+    const result = await realTool("grep", args, cwd);
+    const asked = { q1: 0, q2: 0 };
+    const hosts = await Promise.all(
+      (["q1", "q2"] as const).map(async (toolCallId) => {
+        const host = await builtinHost("grep", args, resolvers, {
+          toolCallId,
+          requestRender: () => {
+            asked[toolCallId]++;
+          },
+        });
+        host.update(result);
+        return host;
+      }),
+    );
+    for (let frame = 0; frame < 4; frame++)
+      for (const host of hosts) host.lines(80);
+    expect(asked).toEqual({ q1: 0, q2: 1 });
+  });
+
+  test("a custom message Pi does not show leaves the block whole", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["d1"]) });
+    emit("message_end", {
+      message: {
+        role: "custom",
+        display: false,
+        content: "x",
+        timestamp: ++clock,
+      },
+    });
+    emit("message_end", { message: assistantWith(["d2"], "") });
+    const frame = await rowsOf(resolvers, ["d1", "d2"]);
+    frame();
+    expect(frame().filter((line) => line.startsWith(" ● "))).toHaveLength(1);
+  });
+
+  test("a session switch indexes after the rows are drawn, and the next frame still draws the blocks", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    const frame = await rowsOf(resolvers, ["v1", "v2"]);
+    frame();
+    emit(
+      "session_start",
+      {},
+      branchOf(userSays("go"), assistantWith(["v1", "v2"])),
+    );
+    frame();
+    const lines = frame();
+    expect(lines.filter((line) => line.startsWith(" ● "))).toHaveLength(1);
+    expect(lines.filter((line) => line === "")).toHaveLength(1);
+  });
+
+  test("a lead Pi no longer draws, as after a compaction, leaves the rows after it to draw themselves", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["k1", "k2", "k3"]) });
+    const frame = await rowsOf(resolvers, ["k1", "k2", "k3"]);
+    frame();
+    frame();
+    frame(["k2", "k3"]);
+    const kept = frame(["k2", "k3"]);
+    expect(kept.filter((line) => line.startsWith(" ● "))).toHaveLength(1);
+    expect(kept.filter((line) => /^ {3}✓ grep /.test(line))).toHaveLength(2);
+  });
+
+  test("a row the host draws leaves the block, and its result still shows", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["o1", "o2"]) });
+    const cwd = tree();
+    const args = { pattern: "needle", path: "src" };
+    const ours = await builtinHost("grep", args, resolvers, {
+      toolCallId: "o1",
+    });
+    ours.update(await realTool("grep", args, cwd));
+    const theirs = await builtinHost("grep", args, resolvers, {
+      toolCallId: "o2",
+    });
+    theirs.update({
+      content: [{ type: "text", text: "src/a.ts:2: needle" }],
+      details: { matchLimitReached: "lots" },
+    });
+    const frame = () => plain([...ours.lines(80), ...theirs.lines(80)]);
+    frame();
+    const lines = frame();
+    expect(lines.join("\n")).toContain("src/a.ts:2: needle");
+    // The host's row stands apart, after its own blank row
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("an export through Pi's own exporter draws each call alone, and the live block it shares ids with is unchanged", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["call-1", "call-2"]) });
+    const frame = await rowsOf(resolvers, ["call-1", "call-2"]);
+    frame();
+    const before = frame();
+    expect(before.filter((line) => line.startsWith(" ● "))).toHaveLength(1);
+    const pis = await piRenderers("grep");
+    const definition = resolveChain(resolvers, "grep", () => pis);
+    if (!definition) throw new Error("no grep renderers");
+    const exported = htmlRender(
+      definition,
+      { pattern: "needle" },
+      { content: [{ type: "text", text: "src/a.ts:2: needle" }] },
+    );
+    expect(exported.call).toBeDefined();
+    expect(exported.call).not.toContain("●");
+    expect(exported.call).toContain("grep");
+    expect(frame()).toEqual(before);
+  });
+
+  test("a message shown between calls, saved as a custom message, ends the block", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit(
+      "session_start",
+      {},
+      {
+        ...branchOf(assistantWith(["m1"])),
+        sessionManager: {
+          getBranch: () => [
+            { type: "message", message: assistantWith(["m1"]) },
+            {
+              type: "custom_message",
+              display: true,
+              customType: "x",
+              content: "done",
+            },
+            { type: "message", message: assistantWith(["m2"], "") },
+          ],
+        },
+      },
+    );
+    const frame = await rowsOf(resolvers, ["m1", "m2"]);
+    frame();
+    expect(frame().filter((line) => line.startsWith(" ● "))).toHaveLength(2);
+  });
+
+  test("with ui.blocks false every row draws alone and nothing else of Pi's is changed", async () => {
+    setUi({ blocks: false });
+    onTestFinished(() => setUi({}));
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["b1", "b2"]) });
+    const frame = await rowsOf(resolvers, ["b1", "b2"]);
+    frame();
+    const lines = frame();
+    expect(lines.some((line) => line.includes("●"))).toBe(false);
+    expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("expanding a block that is on screen draws every member expanded in the very next frame", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["e1", "e2"]) });
+    const cwd = tree();
+    const args = { pattern: "needle", path: "src" };
+    const result = await realTool("grep", args, cwd);
+    const hosts = await Promise.all(
+      ["e1", "e2"].map(async (toolCallId) => {
+        const host = await builtinHost("grep", args, resolvers, {
+          toolCallId,
+        });
+        host.update(result);
+        return host;
+      }),
+    );
+    const frame = () => plain(hosts.flatMap((h) => h.lines(80)));
+    frame();
+    const collapsed = frame();
+    // ctrl+o expands every row at once, and Pi rebuilds each row's component
+    for (const host of hosts) host.expand(true);
+    const lines = frame();
+    const records = lines.flatMap((line, i) =>
+      /^ {3}✓ grep /.test(line) ? [i] : [],
+    );
+    expect(records).toHaveLength(2);
+    expect(lines.length).toBeGreaterThan(collapsed.length);
+    // The second record has its own rail under it, not only the lead
+    expect(lines.length - 1).toBeGreaterThan(records[1] ?? 0);
+  });
+
+  test("expanding a run draws each member's rail under its own record, in call order", async () => {
+    const cwd = tree();
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_update", { message: assistantWith(["x1", "x2"]) });
+    const args = { pattern: "needle", path: "src" };
+    const hosts = await Promise.all(
+      ["x1", "x2"].map((toolCallId) =>
+        builtinHost("grep", args, resolvers, { toolCallId }),
+      ),
+    );
+    const result = await realTool("grep", args, cwd);
+    for (const host of hosts) {
+      host.update(result);
+      host.expand(true);
+    }
+    hosts.flatMap((h) => h.lines(80));
+    const lines = plain(hosts.flatMap((h) => h.lines(80)));
+    const heads = lines.flatMap((line, i) =>
+      /^ {3}✓ grep /.test(line) ? [i] : [],
+    );
+    expect(heads).toHaveLength(2);
+    expect(lines.filter((line) => line === "")).toHaveLength(1);
+    // Each record's rail sits between it and the next record
+    expect((heads[1] ?? 0) - (heads[0] ?? 0)).toBeGreaterThan(1);
   });
 });

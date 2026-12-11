@@ -23,6 +23,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { clip, sanitize, stripInvisible } from "../ui/text.js";
 import { isPrivateAddress, redactUrl, withTimeout } from "./net.js";
 import { spill } from "./spill.js";
@@ -387,7 +388,7 @@ function fetchRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
   return { head: { ...head, mark: "done", facts } };
 }
 
-export function registerWebFetch(pi: ExtensionAPI): void {
+export function registerWebFetch(pi: ExtensionAPI, steps?: Steps): void {
   pi.registerTool({
     name: "web_fetch",
     label: "Web Fetch",
@@ -403,6 +404,6 @@ export function registerWebFetch(pi: ExtensionAPI): void {
       const { text, details } = await webFetch(params.url, toolCallId, signal);
       return { content: [{ type: "text", text }], details };
     },
-    ...toolRenderers<Static<typeof Params>>(fetchRow),
+    ...toolRenderers<Static<typeof Params>>(fetchRow, undefined, steps),
   });
 }

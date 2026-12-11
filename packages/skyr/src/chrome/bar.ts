@@ -101,7 +101,8 @@ export interface Bar extends BarHandle, BarKeys {
   nextTab(): string | undefined;
 }
 
-export function createBar(): Bar {
+/** `busy` says whether the main agent is working now; see `BarView.busy`. */
+export function createBar(busy: () => boolean): Bar {
   const sources = new Set<BarSource>();
   let ui: Pick<ExtensionUIContext, "setWidget" | "notify"> | undefined;
   const latch = failureLatch();
@@ -371,6 +372,7 @@ export function createBar(): Bar {
                       slots,
                       focused: focus[tab]?.id,
                       top: top[tab],
+                      busy: busy(),
                     },
                     { theme, mode: tierOf(process.env) },
                     width,

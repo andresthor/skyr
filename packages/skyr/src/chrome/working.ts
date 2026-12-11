@@ -1,89 +1,73 @@
 /**
  * What the main agent is doing, from Pi's events: the run in progress and the tools executing
- * now. The working line reads it on every frame; nothing here draws or keeps time.
+ * now. The working line reads it on every frame; nothing here draws.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { fitToWidth } from "../ui/fit.js";
-import { sanitize } from "../ui/text.js";
-
-/** The argument that says what a tool is working on; a tool not listed shows its bare name. */
-const SUBJECT_OF: Readonly<Record<string, string>> = {
-  bash: "command",
-  read: "path",
-  edit: "path",
-  write: "path",
-  ls: "path",
-  grep: "pattern",
-  find: "pattern",
-  web_fetch: "url",
-  web_search: "query",
-};
-
-/** Columns kept of an action; the line cuts it again to its width, ellipsis and all. */
-const ACTION_COLS = 300;
 
 interface WorkingState {
-  /** The `agent_start` of the run in progress; undefined between runs and before this load saw one. */
+  /**
+   * The `agent_start` of the run in progress, moved later by every wait on you, so the time since
+   * it is the agent's own and stands still while a prompt waits; undefined between runs and before
+   * this load saw one.
+   */
   readonly since: number | undefined;
   /** Names of the main agent's tools executing now; calls made by another tool are not counted. */
   readonly tools: readonly string[];
-  /** The tool started last that still runs, as one safe line (`bash pnpm lint`); undefined when none runs. */
-  readonly action: string | undefined;
 }
 
 export interface Working {
   state(): WorkingState;
 }
 
-interface Running {
-  readonly name: string;
-  readonly action: string;
-}
-
-function actionOf(name: string, args: unknown): string {
-  const key = SUBJECT_OF[name];
-  const subject =
-    key && typeof args === "object" && args !== null
-      ? (args as Record<string, unknown>)[key]
-      : undefined;
-  return fitToWidth(
-    sanitize(typeof subject === "string" ? `${name} ${subject}` : name).trim(),
-    ACTION_COLS,
-    "",
-  );
-}
-
 function createWorking(): Working & {
   agentStart(): void;
-  toolStart(id: string, name: string, args: unknown): void;
+  toolStart(id: string, name: string): void;
   toolEnd(id: string): void;
+  /** A prompt starts or stops waiting on the user; Pi coalesces nested prompts into one span. */
+  waiting(on: boolean): void;
   /** Forgets the run and its tools: a run's end, or a session's start or end. */
   clear(): void;
 } {
   let since: number | undefined;
-  // Insertion order is start order, so the last entry is the latest start
-  const running = new Map<string, Running>();
+  let waited = 0;
+  let waitingSince: number | undefined;
+  const running = new Map<string, string>();
   return {
     state() {
-      const calls = [...running.values()];
+      const now = Date.now();
       return {
-        since,
-        tools: calls.map((call) => call.name),
-        action: calls.at(-1)?.action,
+        since:
+          since === undefined
+            ? undefined
+            : since +
+              waited +
+              (waitingSince === undefined ? 0 : now - waitingSince),
+        tools: [...running.values()],
       };
     },
     agentStart() {
       since = Date.now();
+      waited = 0;
+      waitingSince = undefined;
       running.clear();
     },
-    toolStart(id, name, args) {
-      running.set(id, { name, action: actionOf(name, args) });
+    waiting(on) {
+      if (on) waitingSince ??= Date.now();
+      else if (waitingSince !== undefined) {
+        waited += Date.now() - waitingSince;
+        waitingSince = undefined;
+      }
+    },
+    toolStart(id, name) {
+      running.set(id, name);
     },
     toolEnd(id) {
       running.delete(id);
     },
     clear() {
       since = undefined;
+      waited = 0;
+      waitingSince = undefined;
       running.clear();
     },
   };
@@ -96,11 +80,13 @@ export function trackWorking(pi: Pick<ExtensionAPI, "on">): Working {
   pi.on("session_shutdown", () => working.clear());
   pi.on("agent_start", () => working.agentStart());
   pi.on("agent_end", () => working.clear());
-  // A call another tool made is part of that tool's work, not a second action
+  // A call another tool made is part of that tool's work, not a second call of the agent's
   pi.on("tool_execution_start", (event) => {
     if (event.parentToolCallId === undefined)
-      working.toolStart(event.toolCallId, event.toolName, event.args);
+      working.toolStart(event.toolCallId, event.toolName);
   });
   pi.on("tool_execution_end", (event) => working.toolEnd(event.toolCallId));
+  pi.on("ui_prompt_start", () => working.waiting(true));
+  pi.on("ui_prompt_end", () => working.waiting(false));
   return working;
 }

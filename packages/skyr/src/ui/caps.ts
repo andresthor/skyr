@@ -32,6 +32,8 @@ export interface Glyphs {
   /** What a cut line ends in. */
   readonly ellipsis: string;
   readonly mark: Readonly<Record<Mark, string>>;
+  /** Leads a block of the transcript: an answer, or a stretch of tool calls. */
+  readonly anchor: string;
   /** Leads a current action. */
   readonly now: string;
   /** Marks something that came back to the transcript from elsewhere. */
@@ -64,6 +66,7 @@ const UNICODE: Glyphs = {
     stopped: "■",
     mixed: "!",
   },
+  anchor: "●",
   now: "›",
   from: "←",
   to: "→",
@@ -86,6 +89,7 @@ const ASCII: Glyphs = {
     stopped: "#",
     mixed: "!",
   },
+  anchor: "*",
   now: ">",
   from: "<-",
   to: "->",

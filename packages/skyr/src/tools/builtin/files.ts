@@ -13,6 +13,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../../ui/row.js";
+import type { Steps } from "../../ui/steps.js";
 import {
   countLines,
   detailsOf,
@@ -173,15 +174,16 @@ function previewOf(state: object): string | undefined {
 const DIFF_LINES = 6;
 
 /**
- * An edit's diff as rail lines: Pi's own colours in the colour tier, plain text in the others,
- * which draw no colour at all. The text is sanitized first because it is file content. The
- * colouring is kept in the row's memo, so a repaint reuses it and a new theme redoes it.
+ * An edit's diff as rail lines: Pi's own colours on the rail's added and removed backgrounds in
+ * the colour tier, plain text in the others, which draw no colour at all. The text is sanitized
+ * first because it is file content. The colouring is kept in the row's memo, so a repaint reuses
+ * it and a new theme redoes it.
  */
 function diffRail(
   diff: string,
   renderDiff: (diff: string) => string,
   memo: Memo,
-): { lines: string[]; ink: "styled" | "text" } {
+): { lines: string[]; ink: "diff" | "text" } {
   const text = outputLines(diff);
   const plain = { lines: text, ink: "text" as const };
   if (tierOf(process.env) !== "color") return plain;
@@ -196,15 +198,26 @@ function diffRail(
       return plain;
     }
   }
-  return { lines: memo.coloured.lines, ink: "styled" };
+  return { lines: memo.coloured.lines, ink: "diff" };
 }
+
+/** Whether a line of Pi's diff adds or removes, by its first character. */
+const changeOf = (line: string): "+" | "-" | undefined =>
+  line.startsWith("+") ? "+" : line.startsWith("-") ? "-" : undefined;
 
 /** `+N −M` from a diff's own lines. */
 function changes(diff: string): string {
-  const lines = diff.split("\n");
+  const lines = diff.split("\n").map(changeOf);
   const minus = tierOf(process.env) === "ascii" ? "-" : "−";
-  return `+${lines.filter((l) => l.startsWith("+")).length} ${minus}${lines.filter((l) => l.startsWith("-")).length}`;
+  return `+${lines.filter((c) => c === "+").length} ${minus}${lines.filter((c) => c === "-").length}`;
 }
+
+/** A diff's changed lines only: what a collapsed row shows of it. */
+const changedOnly = (diff: string): string =>
+  diff
+    .split("\n")
+    .filter((line) => changeOf(line) !== undefined)
+    .join("\n");
 
 function editViewOf(renderDiff: (diff: string) => string) {
   return ({
@@ -212,6 +225,7 @@ function editViewOf(renderDiff: (diff: string) => string) {
     settled,
     state,
     memo,
+    expanded,
   }: ToolView<EditArgs>): Row | undefined => {
     const head: Head = {
       verb: "edit",
@@ -248,7 +262,10 @@ function editViewOf(renderDiff: (diff: string) => string) {
           ...durationFact(settled),
         ],
       },
-      rail: { ...diffRail(diff, renderDiff, memo), collapsed: DIFF_LINES },
+      rail: {
+        ...diffRail(expanded ? diff : changedOnly(diff), renderDiff, memo),
+        collapsed: DIFF_LINES,
+      },
     };
   };
 }
@@ -261,8 +278,9 @@ function editViewOf(renderDiff: (diff: string) => string) {
 export function editRenderers(
   base: ToolRenderers,
   renderDiff: (diff: string) => string,
+  steps: Steps,
 ): LedgerRenderers {
-  const ours = toolRenderers(editViewOf(renderDiff), base);
+  const ours = toolRenderers(editViewOf(renderDiff), base, steps);
   return {
     ...ours,
     renderCall(args, theme, context) {

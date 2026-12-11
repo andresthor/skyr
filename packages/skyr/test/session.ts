@@ -63,6 +63,8 @@ export const plainTheme: ThemeLike = {
     success: parseColor("#8cb369"),
     toolTitle: parseColor("#d4d4d4"),
     selectedBg: parseColor("#2a2d3a"),
+    toolSuccessBg: parseColor("#2a2d3a"),
+    toolErrorBg: parseColor("#2a2d3a"),
   },
   appearance: "dark",
   style: (text) => text,

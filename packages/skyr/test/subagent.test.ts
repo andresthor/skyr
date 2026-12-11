@@ -78,6 +78,7 @@ function registered(): ToolDefinition & { message: MessageRenderer } {
     registerMessageRenderer: (type: string, renderer: MessageRenderer) =>
       renderers.set(type, renderer),
     registerToolRenderer: () => {},
+    registerMarkdownTransformer: () => {},
     on: () => {},
   } as unknown as ExtensionAPI);
   const tool = tools.find((t) => t.name === "subagent");
@@ -494,6 +495,42 @@ test("no row of a call or a lane tree puts a middle dot in the ASCII tier", () =
   expect(rows.join("\n")).not.toContain("background");
 });
 
+test("a block counts a call of several tasks as that many agents", async () => {
+  const tools: ToolDefinition[] = [];
+  const handlers: [string, (event: unknown) => void][] = [];
+  await registerSkyr({
+    registerTool: (tool: ToolDefinition) => tools.push(tool),
+    registerCommand: () => {},
+    registerShortcut: () => {},
+    registerMessageRenderer: () => {},
+    registerToolRenderer: () => {},
+    registerMarkdownTransformer: () => {},
+    on: (event: string, handler: (event: unknown) => void) =>
+      handlers.push([event, handler]),
+  } as unknown as ExtensionAPI);
+  const tool = tools.find((t) => t.name === "subagent");
+  if (!tool) throw new Error("no subagent tool");
+  const message = {
+    role: "assistant",
+    timestamp: 1,
+    content: [{ type: "toolCall", id: "a1", name: "subagent" }],
+  };
+  for (const [event, handler] of handlers)
+    if (event === "message_end") handler({ message });
+  const host = toolRowHost(
+    tool,
+    {
+      tasks: [
+        { agent: "scout", description: "a", prompt: "x" },
+        { agent: "scout", description: "b", prompt: "y" },
+        { agent: "scout", description: "c", prompt: "z" },
+      ],
+    },
+    { toolCallId: "a1" },
+  );
+  expect(linesOf(host, 120)[0]).toBe(" ● Ran 3 agents…");
+});
+
 test("a running call names one task by its label and cwd, and several by their labels, then two and a count, then none as the pane narrows", () => {
   const tool = registered();
   const three = {
@@ -507,7 +544,7 @@ test("a running call names one task by its label and cwd, and several by their l
   expect(cells(at(200))).toEqual([
     "• agent",
     'scout "a" "b" scout "c"',
-    "3 lanes · live below",
+    "3 lanes",
   ]);
   const stage = (line: string) =>
     line.includes('scout "a" "b" scout "c"')
@@ -533,15 +570,12 @@ test("a running call names one task by its label and cwd, and several by their l
         cwd: "pkg",
       })[0],
     ),
-  ).toEqual(["• agent", 'scout "a"', "in pkg · live below"]);
+  ).toEqual(["• agent", 'scout "a"', "in pkg"]);
   // Half-streamed arguments.
-  expect(cells(callRow(tool, { tasks: [{}] })[0])).toEqual([
-    "• agent",
-    "live below",
-  ]);
+  expect(cells(callRow(tool, { tasks: [{}] })[0])).toEqual(["• agent"]);
   expect(cells(callRow(tool, { tasks: [{ agent: "scout" }, {}] })[0])).toEqual([
     "• agent",
-    "2 lanes · live below",
+    "2 lanes",
   ]);
 });
 

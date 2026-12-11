@@ -11,27 +11,32 @@ import type {
 import type { PiModule } from "../pi.js";
 import type { Row, ToolView } from "../ui/row.js";
 import { toolRenderers } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { readUiSettings } from "../ui-config.js";
 import { bashView } from "./builtin/bash.js";
 import { editRenderers, readView, writeView } from "./builtin/files.js";
 import { findView, grepView, lsView } from "./builtin/search.js";
 
 /** Makes a tool's ledger renderers over the renderers Pi would have used. */
-type Restyle = (base: ToolRenderers, host: PiModule) => ToolRenderers;
+type Restyle = (
+  base: ToolRenderers,
+  host: PiModule,
+  steps: Steps,
+) => ToolRenderers;
 
 /** Views take the arguments of their own tool; a resolver only knows the name. */
 type View = (v: ToolView<never>) => Row | undefined;
 
 const viewed =
   (view: View): Restyle =>
-  (base) =>
-    toolRenderers(view, base);
+  (base, _host, steps) =>
+    toolRenderers(view, base, steps);
 
 const RESTYLES = new Map<string, Restyle>([
   ["bash", viewed(bashView)],
   ["read", viewed(readView)],
   ["write", viewed(writeView)],
-  ["edit", (base, host) => editRenderers(base, host.renderDiff)],
+  ["edit", (base, host, steps) => editRenderers(base, host.renderDiff, steps)],
   ["grep", viewed(grepView)],
   ["find", viewed(findView)],
   ["ls", viewed(lsView)],
@@ -81,6 +86,7 @@ const fingerprintOf = (renderers: Renderers): string =>
 export async function registerBuiltinRows(
   pi: ExtensionAPI,
   host: PiModule,
+  steps: Steps,
 ): Promise<void> {
   const { builtinRows } = await readUiSettings();
   if (!builtinRows) return;
@@ -90,6 +96,6 @@ export async function registerBuiltinRows(
     const base = next();
     const restyle = RESTYLES.get(name);
     if (!base || !restyle || own.get(name) !== fingerprintOf(base)) return base;
-    return restyle(base, host);
+    return restyle(base, host, steps);
   });
 }

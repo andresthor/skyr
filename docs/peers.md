@@ -15,7 +15,9 @@ receive anything.
 
 By default a session **holds** every peer message. A notice names the sender, the status line
 counts what is held, and `/peers` walks through it: **Deliver**, **Drop** or **Keep held**, with
-the text in front of you. A held message nobody reviews is dropped after 24 hours.
+the text in front of you. A message longer than 1,500 characters or 30 lines opens in full first
+(**Read it all**), since Deliver sends all of it. A held message nobody reviews is dropped after
+24 hours.
 
 | Command | This session |
 | --- | --- |
@@ -24,13 +26,16 @@ the text in front of you. A held message nobody reviews is dropped after 24 hour
 | `/peers hold` | holds them for you (the default) |
 | `/peers refuse` | deletes them on arrival; senders are told it refuses before they write |
 
-The policy is recorded in the session, so it holds after `/reload` and when you resume it.
+The policy is recorded in the session, so it holds after `/reload` and when you resume it, and
+moving in `/tree` takes the policy of the point you move to. Switching to hold or refuse also
+holds or deletes what was accepted but not yet delivered.
 
 A delivered message starts a turn when the session is idle. During a run it goes in as context
 the model reads before its next step, and a run that was about to end goes on for one more step
 to read it. It never interrupts a tool call, never starts a turn behind an open dialog or while
-compacting, and after you stop a run with Esc it waits for your next prompt instead of starting
-the work again; that holds for a message you deliver from `/peers` meanwhile too.
+compacting, or while a prompt you just typed is on its way, and after you stop a run with Esc
+it waits for your next prompt instead of starting the work again; that holds for a message you
+deliver from `/peers` meanwhile too.
 
 ## Limits
 
@@ -53,5 +58,10 @@ receiver has 50 it has not dealt with.
 `PI_CODING_AGENT_DIR` do not see each other. A message survives `/reload`, a crash and a quit,
 and is delivered when its session runs again; message files older than 7 days are deleted.
 
-Any process running as your user can write into an inbox, so the sender's name is a label, not
-a proof. Holding by default is what stands between a message and your agent's tools.
+## What it protects, and what it does not
+
+Holding by default stops what arrives through `send_peer` from reaching your agent's tools
+until you have read it. It is not a wall against your own user account: every process running
+as you, and so every agent with a shell, can write into an inbox directly, choose the sender's
+name and the chain count, or edit a session file. The sender's name is a label, not a proof, and
+the hop limit counts only honest senders.

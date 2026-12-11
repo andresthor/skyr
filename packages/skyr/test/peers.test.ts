@@ -198,7 +198,7 @@ test("a held message reaches the model only after the user delivers it from /pee
   await parent.session.prompt("/peers");
   await run;
   expect(choices[0]).toMatch(
-    /from "planner" in \/work\/planner:\n\nthe plan is ready/,
+    /from "planner" in "\/work\/planner":\n\nthe plan is ready/,
   );
   expect(inLast(parent.requests, "the plan is ready")).toBe(1);
   expect(textOf(parent.requests.at(-1)!.messages.at(-1)!)).toMatch(
@@ -454,4 +454,37 @@ test("moving in the tree to before an accept takes the session back to holding",
   expect(recorded()).toBe("accept");
   await parent.session.navigateTree(before);
   expect(recorded()).toBe("hold");
+});
+
+test("a held message too long to show is read in full before it can be delivered", async () => {
+  const settled = settles();
+  const selects: string[][] = [];
+  const shown: string[] = [];
+  const long = `${"intro ".repeat(300)}\nthe hidden part`;
+  const parent = await parentSession({
+    mode: "tui",
+    respond: done,
+    extensions: [settled.factory],
+    ui: {
+      select: async (_title: string, options: string[]) => {
+        selects.push(options);
+        return options[0];
+      },
+      editor: async (_title: string, text?: string) => {
+        shown.push(text ?? "");
+        return text;
+      },
+    },
+  });
+  await post(parent, long);
+  await parent.session.prompt("go");
+  const run = settled.next();
+  await parent.session.prompt("/peers");
+  await run;
+  expect(selects).toEqual([
+    ["Read it all", "Drop", "Keep held"],
+    ["Deliver", "Drop", "Keep held"],
+  ]);
+  expect(shown).toEqual([long]);
+  expect(inLast(parent.requests, "the hidden part")).toBe(1);
 });

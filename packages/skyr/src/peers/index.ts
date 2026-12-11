@@ -357,11 +357,14 @@ export function registerPeers(
   pi.registerCommand("peers", {
     description:
       "Review peer messages held for you; `/peers accept|hold|refuse` sets how this session takes them",
+    // A whole verb offers nothing, so Pi's Enter runs the command instead of applying a completion
     getArgumentCompletions: (prefix) =>
-      INBOUND.filter((m) => m.startsWith(prefix.trim())).map((m) => ({
-        value: m,
-        label: m,
-      })),
+      isInbound(prefix.trim())
+        ? null
+        : INBOUND.filter((m) => m.startsWith(prefix.trim())).map((m) => ({
+            value: m,
+            label: m,
+          })),
     handler: async (args, ctx) => {
       if (!active) {
         ctx.ui.notify(

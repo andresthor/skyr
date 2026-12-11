@@ -175,6 +175,17 @@ test("send_peer queues one message with its hop count and says what the receiver
   expect(results[2]).toMatch(/no live peer is called "nobody".*"planner"/s);
 });
 
+test("a whole /peers verb offers no completion, so Enter runs the command instead of completing it", async () => {
+  const parent = await parentSession({ mode: "tui", respond: done });
+  const complete = (prefix: string) =>
+    parent.session.extensionRunner
+      .getCommand("peers")
+      ?.getArgumentCompletions?.(prefix);
+  expect(await complete("ac")).toEqual([{ value: "accept", label: "accept" }]);
+  expect(await complete("accept")).toBeNull();
+  expect(await complete("hold ")).toBeNull();
+});
+
 test("a held message reaches the model only after the user delivers it from /peers, and then once", async () => {
   const settled = settles();
   const choices: string[] = [];

@@ -157,6 +157,31 @@ function totalsOf(entries: readonly SessionEntry[]): {
   return { cost, tokens: { input, output, cacheRead, cacheWrite, cacheHit } };
 }
 
+/**
+ * The prompts on `branch`: each the user typed, and each extension message (a peer's, a finished
+ * run's) the model answered once it had stopped, which is a turn nobody typed.
+ */
+function turnsOf(branch: readonly SessionEntry[]): number {
+  let turns = 0;
+  let stopped = true;
+  let prompt = false;
+  for (const entry of branch) {
+    if (entry.type === "custom_message") prompt ||= stopped;
+    if (entry.type !== "message") continue;
+    const { message } = entry;
+    if (message.role === "user") {
+      turns++;
+      stopped = false;
+      prompt = false;
+    } else if (message.role === "assistant") {
+      if (prompt) turns++;
+      prompt = false;
+      stopped = message.stopReason !== "toolUse";
+    }
+  }
+  return turns;
+}
+
 /** What a pass over the session found, valid while its key holds. */
 interface Counted {
   readonly key: string;
@@ -261,12 +286,7 @@ export function createFooter(): Footer {
       counted = {
         key,
         ...totalsOf(manager.getEntries()),
-        turns: manager
-          .getBranch()
-          .filter(
-            (entry) =>
-              entry.type === "message" && entry.message.role === "user",
-          ).length,
+        turns: turnsOf(manager.getBranch()),
         context: usage && {
           tokens: usage.tokens,
           percent: usage.percent,

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -184,4 +185,24 @@ test("reaping deletes week-old messages and the empty inbox of a session with no
   await postMessage(root, frame("gone"));
   await reap(root, Date.now() + 8 * 24 * 60 * 60 * 1000);
   expect(existsSync(join(root, "inbox", "gone"))).toBe(false);
+});
+
+test("a FIFO in an inbox or among the records is refused without waiting for a writer", async () => {
+  const root = openRoot(scratch());
+  const id = randomUUID();
+  mkdirSync(join(root, "inbox", "a"), { recursive: true });
+  const path = join(root, "inbox", "a", `${id}.msg`);
+  execFileSync("mkfifo", [path]);
+  execFileSync("mkfifo", [join(root, "sessions", "b.json")]);
+  expect(await readFrame({ id, state: "msg", path }, "a")).toMatch(
+    /not a regular file/,
+  );
+  expect(await livePeers(root, async () => true)).toEqual([]);
+});
+
+test("a root other users can write to is refused, not repaired", () => {
+  const agentDir = scratch();
+  const root = openRoot(agentDir);
+  chmodSync(root, 0o770);
+  expect(() => openRoot(agentDir)).toThrow(/can be written by other users/);
 });

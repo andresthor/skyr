@@ -39,7 +39,7 @@ import {
   type PeerRecord,
   postMessage,
   reap,
-  removeRecord,
+  removeOwnRecord,
   scanInbox,
   writeRecord,
 } from "./store.js";
@@ -53,7 +53,10 @@ const PREVIEW_LINES = 6;
 const MAX_SENDS = 20;
 /** Past this many files a receiver is not taking its messages; sending more piles them up. */
 const MAX_INBOX = 50;
+/** A held message longer than this, in characters or lines, is read in full before it can be delivered. */
 const REVIEW_CHARS = 1_500;
+const REVIEW_LINES = 30;
+const DECISIONS = ["Deliver", "Drop", "Keep held"];
 
 const off = (tool: string) =>
   new Error(
@@ -113,7 +116,7 @@ function inboundOf(ctx: ExtensionContext): Inbound {
   return "hold";
 }
 
-/** Ids of every peer message the session holds, on any branch. */
+/** Ids of every peer message recorded in the session, on any branch. */
 function deliveredIds(ctx: ExtensionContext): Set<string> {
   const ids = new Set<string>();
   for (const entry of ctx.sessionManager.getEntries()) {
@@ -146,7 +149,7 @@ async function isLive(record: PeerRecord, self: string): Promise<boolean> {
 }
 
 function peerLine(r: PeerRecord): string {
-  return `- ${quoted(r.name, 60)} (session ${r.sessionId.slice(0, 8)}) in ${oneLine(r.cwd, 200)}: ${r.status}, ${policyWords[r.inbound]}`;
+  return `- ${quoted(r.name, 60)} (session ${r.sessionId.slice(0, 8)}) in ${quoted(r.cwd, 200)}: ${r.status}, ${policyWords[r.inbound]}`;
 }
 
 /** The one live peer `to` names: an exact name, else a unique session id prefix of 4 or more. */
@@ -378,6 +381,7 @@ export function registerPeers(
         }
         pi.appendEntry(INBOUND_ENTRY, { inbound: verb });
         await publish({ inbound: verb });
+        await active.inbox.policyChanged();
         ctx.ui.notify(`peers: this session now ${policyWords[verb]}`, "info");
         return;
       }
@@ -395,16 +399,27 @@ export function registerPeers(
           return;
         }
         for (const [i, message] of held.entries()) {
-          const rest = message.text.length - REVIEW_CHARS;
-          const choice = await ctx.ui.select(
-            [
-              `Peer message ${i + 1} of ${held.length}, from ${quoted(message.from.name, 60)} in ${oneLine(message.from.cwd, 120)}:`,
-              "",
-              clip(message.text, REVIEW_CHARS),
-              ...(rest > 0 ? ["", `(${rest} more characters)`] : []),
-            ].join("\n"),
-            ["Deliver", "Drop", "Keep held"],
+          const head = `Peer message ${i + 1} of ${held.length}, from ${quoted(message.from.name, 60)} in ${quoted(message.from.cwd, 120)}`;
+          const lines = message.text.split("\n");
+          // Deliver sends the whole text, so a message too long to show is read in full first
+          const long =
+            message.text.length > REVIEW_CHARS || lines.length > REVIEW_LINES;
+          let choice = await ctx.ui.select(
+            long
+              ? `${head}:\n\n${clip(lines.slice(0, REVIEW_LINES).join("\n"), REVIEW_CHARS)}\n\n(${message.text.length} characters in all; read it all to deliver it)`
+              : `${head}:\n\n${message.text}`,
+            long ? ["Read it all", "Drop", "Keep held"] : DECISIONS,
           );
+          if (choice === "Read it all") {
+            await ctx.ui.editor(
+              `${head} (edits here are not sent)`,
+              message.text,
+            );
+            choice = await ctx.ui.select(
+              `Deliver the message from ${quoted(message.from.name, 60)} you just read?`,
+              DECISIONS,
+            );
+          }
           if (choice === undefined) break;
           if (choice === "Keep held") continue;
           await inbox.decide(message.id, choice === "Deliver");
@@ -484,9 +499,12 @@ export function registerPeers(
     was.inbox.stop();
     // A reload starts this session again in this process, which rewrites the record
     if (event.reason !== "reload")
-      await removeRecord(was.root, was.record.sessionId).catch((error) =>
-        logError(was.root, "peers", error),
-      );
+      await removeOwnRecord(
+        was.root,
+        was.record.sessionId,
+        was.record.pid,
+        was.record.token,
+      ).catch((error) => logError(was.root, "peers", error));
   });
 
   pi.on("session_info_changed", async (_event, ctx) => {
@@ -522,6 +540,7 @@ export function registerPeers(
   pi.on("session_tree", async (_event, ctx) => {
     // The policy is an entry on the branch, so moving in the tree may change it
     await publish({ inbound: inboundOf(ctx) });
+    await active?.inbox.policyChanged();
     retry();
   });
   pi.on("ui_prompt_start", () => active?.inbox.block("dialog", true));

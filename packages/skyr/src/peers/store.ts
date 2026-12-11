@@ -8,7 +8,7 @@
  * <root>/inbox/<sessionId>/<id>.msg       queued by a sender
  *                          <id>.held      claimed, waiting for the receiver's user
  *                          <id>.accepted  claimed, waiting for a moment to deliver
- *                          <id>.delivering handed to Pi; gone once the session holds it
+ *                          <id>.delivering handed to Pi; gone once the session records it
  * ```
  */
 import { randomBytes } from "node:crypto";
@@ -102,21 +102,39 @@ export const isSessionId = (id: unknown): id is string =>
   typeof id === "string" && SESSION_ID.test(id);
 
 /**
- * Makes `<agentDir>/skyr/peers` with its `sessions` and `inbox` dirs, and returns its path. The
- * root must be a real directory this user owns; one open to others is closed to 0700. Throws,
- * naming the path and the check that failed, when it cannot be made safe.
+ * Throws unless `dir` is a real directory this user owns that no one outside `writers` can write
+ * to: `0o022` for group and others, `0o002` for others alone.
+ */
+function checkOwnDir(dir: string, writers: 0o022 | 0o002): void {
+  const stat = lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory())
+    throw new Error(`${dir} is not a plain directory`);
+  if (process.getuid && stat.uid !== process.getuid())
+    throw new Error(`${dir} belongs to uid ${stat.uid}, not this user`);
+  if ((stat.mode & writers) !== 0)
+    throw new Error(
+      `${dir} can be written by other users (mode ${(stat.mode & 0o777).toString(8)}); remove it, or chmod it to 700`,
+    );
+}
+
+/**
+ * Makes `<agentDir>/skyr/peers` with its `sessions` and `inbox` dirs, and returns its path. Each
+ * must be a real directory this user owns that no one else can write to, and `skyr` one that
+ * no other user outside its group can (other features make it under the user's umask); a root
+ * others can only read is closed to 0700. Throws, naming the path and the check that failed,
+ * when it is not safe.
  */
 export function openRoot(agentDir: string): string {
   const root = join(agentDir, "skyr", "peers");
   mkdirSync(root, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(root);
-  if (stat.isSymbolicLink() || !stat.isDirectory())
-    throw new Error(`${root} is not a plain directory`);
-  if (process.getuid && stat.uid !== process.getuid())
-    throw new Error(`${root} belongs to uid ${stat.uid}, not this user`);
-  if ((stat.mode & 0o077) !== 0) chmodSync(root, 0o700);
-  for (const dir of ["sessions", "inbox"])
-    mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
+  checkOwnDir(join(agentDir, "skyr"), 0o002);
+  checkOwnDir(root, 0o022);
+  if ((lstatSync(root).mode & 0o077) !== 0) chmodSync(root, 0o700);
+  for (const name of ["sessions", "inbox"]) {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    checkOwnDir(dir, 0o022);
+  }
   return root;
 }
 
@@ -146,11 +164,23 @@ export async function writeRecord(
   await writeAtomic(recordPath(root, record.sessionId), JSON.stringify(record));
 }
 
-export async function removeRecord(
+async function removeRecord(root: string, sessionId: string): Promise<void> {
+  await rm(recordPath(root, sessionId), { force: true });
+}
+
+/**
+ * Deletes `sessionId`'s record if it still names the process `pid` and `token`: another process
+ * with the same session open may have written its own since.
+ */
+export async function removeOwnRecord(
   root: string,
   sessionId: string,
+  pid: number,
+  token: string,
 ): Promise<void> {
-  await rm(recordPath(root, sessionId), { force: true });
+  const record = await readRecord(root, sessionId);
+  if (record?.pid === pid && record.token === token)
+    await removeRecord(root, sessionId);
 }
 
 function asRecord(value: unknown): PeerRecord | undefined {
@@ -255,7 +285,11 @@ export function watchInbox(
  * `MAX_FILE` bytes (a `RangeError` says so).
  */
 async function readSmall(path: string): Promise<string> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  // O_NONBLOCK: opening a FIFO would otherwise wait for a writer, before the check below runs
+  const handle = await open(
+    path,
+    constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+  );
   try {
     const stat = await handle.stat();
     if (!stat.isFile()) throw new RangeError("it is not a regular file");

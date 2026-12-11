@@ -3,8 +3,9 @@
 Your interactive Pi sessions can message each other. The model gets two tools: `list_peers`
 names the other live sessions, with their folder, whether they are busy, and whether they
 accept, hold or refuse peer messages; `send_peer` queues a message for one of them, by name or by
-the start of its session id. A session's name is its `/name`, else its folder and the first four
-characters of its session id.
+the session id `list_peers` shows: the last 8 characters, since Pi's session ids start with the
+time and sessions started together share their start. A session's name is its `/name`, else its
+folder and the last four characters of its session id.
 
 A message from a peer reaches the model as a message from another agent, never as yours. It
 names the sender and says it carries none of your authority. Only sessions running in a terminal

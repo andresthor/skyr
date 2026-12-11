@@ -97,6 +97,12 @@ const MESSAGE_ID =
 const INBOX_NAME =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(msg|held|accepted|delivering)$/;
 
+/**
+ * The part of a session id a peer is shown by. Pi's ids are time-ordered, so sessions started
+ * together share their start; the end is random.
+ */
+export const shortId = (sessionId: string) => sessionId.slice(-8);
+
 /** A session id safe to use as one path segment. */
 export const isSessionId = (id: unknown): id is string =>
   typeof id === "string" && SESSION_ID.test(id);

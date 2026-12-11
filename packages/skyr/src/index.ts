@@ -7,6 +7,7 @@ import { registerAdvisor } from "./advisor/index.js";
 import { registerAskUser } from "./ask-user/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
+import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
 import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
@@ -42,6 +43,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   // A ps that does not answer leaves Pi unidentified, so the shells step aside
   const self = (await identify(process.pid).catch(() => undefined))?.token;
   registerShells(pi, piModule, self, chrome.bar, steps);
+  registerPeers(pi, self, steps);
 }
 
 export default async function skyr(pi: ExtensionAPI): Promise<void> {

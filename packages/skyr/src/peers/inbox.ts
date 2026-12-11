@@ -224,6 +224,7 @@ export function createPeerInbox(o: {
   let sent = 0;
   let delivered = 0;
   let typedAt = 0;
+  let graceOver: ReturnType<typeof setTimeout> | undefined;
   let capNoticed = false;
 
   const complain = (error: unknown) => logError(root, "peers", error);
@@ -420,10 +421,17 @@ export function createPeerInbox(o: {
     // Read after the renames: a prompt may have started meanwhile, and a send then would steer
     const triggerTurn = asContext ? false : moment();
     if (triggerTurn === undefined || closed) {
-      delivered -= fresh;
+      // A reset by the user's prompt meanwhile has already cleared the count
+      delivered = Math.max(0, delivered - fresh);
       for (const item of claimed) {
         const back = await move(item.file, "accepted").catch(complain);
-        if (back) accepted.push({ ...item, file: back });
+        const attempts = (item.attempts ?? 1) - 1;
+        if (back)
+          accepted.push({
+            ...item,
+            file: back,
+            attempts: attempts > 0 ? attempts : undefined,
+          });
       }
       return;
     }
@@ -501,6 +509,7 @@ export function createPeerInbox(o: {
     },
     stop() {
       closed = true;
+      clearTimeout(graceOver);
       watcher?.close();
       watcher = undefined;
     },
@@ -509,6 +518,7 @@ export function createPeerInbox(o: {
     runStarted() {
       running = true;
       typedAt = 0;
+      clearTimeout(graceOver);
       atBoundary = false;
       background(scan());
     },
@@ -539,6 +549,10 @@ export function createPeerInbox(o: {
       delivered = 0;
       capNoticed = false;
       typedAt = Date.now();
+      // A prompt that never starts a run (refused, or handled by an extension) wakes nothing else
+      clearTimeout(graceOver);
+      graceOver = setTimeout(() => background(deliver(false)), PROMPT_GRACE_MS);
+      graceOver.unref();
       const wasPaused = paused;
       paused = false;
       await deliver(true);

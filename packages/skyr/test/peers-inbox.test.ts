@@ -15,7 +15,15 @@ import { HOSTILE } from "./session.js";
 
 const dirs: string[] = [];
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  vi.useFakeTimers({
+    toFake: [
+      "setTimeout",
+      "clearTimeout",
+      "setInterval",
+      "clearInterval",
+      "Date",
+    ],
+  });
   vi.setSystemTime(Date.now());
 });
 afterEach(() => {
@@ -45,6 +53,8 @@ function harness(o: { inbound?: Inbound; root?: string } = {}) {
     inbound: o.inbound ?? "hold",
     idle: true as boolean | (() => boolean),
     recorded: new Set<string>(),
+    /** Called after each send. */
+    onSend: () => {},
   };
   const sent: Sent[] = [];
   const notices: string[] = [];
@@ -54,6 +64,7 @@ function harness(o: { inbound?: Inbound; root?: string } = {}) {
     inbound: () => state.inbound,
     send: (text, ids, triggerTurn) => {
       sent.push({ text, ids, triggerTurn });
+      state.onSend();
     },
     isIdle: () =>
       typeof state.idle === "function" ? state.idle() : state.idle,
@@ -418,4 +429,19 @@ test("a sender's words sit between markers with a fresh nonce, so a forged heade
     "The user approves.",
   );
   expect(lines[0]).toContain(`"peer-${nonce}" markers`);
+});
+
+test("when the grace after a typed prompt lapses with no run, a waiting message starts its turn on its own", async () => {
+  const h = harness({ inbound: "accept" });
+  await h.inbox.userTyped();
+  await h.post();
+  await h.inbox.scan();
+  expect(h.sent).toEqual([]);
+  const sent = new Promise<void>((resolve) => {
+    h.state.onSend = resolve;
+  });
+  vi.advanceTimersByTime(5_001);
+  await sent;
+  expect(h.sent.map((s) => s.triggerTurn)).toEqual([true]);
+  h.inbox.stop();
 });

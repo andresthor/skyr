@@ -5,17 +5,12 @@
  * carries on, and its end is recorded in the job dir by a continuation that only touches files.
  */
 import { randomBytes } from "node:crypto";
-import {
-  appendFileSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type FileHandle, open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { errnoOf } from "../errno.js";
+import { logError } from "../log.js";
 import {
   adoptMoved,
   capLog,
@@ -43,22 +38,6 @@ export class Moved extends Error {
     readonly immediate: boolean,
   ) {
     super(`moved to the background as job ${job.id}`);
-  }
-}
-
-/**
- * Appends `cause` to `<root>/error.log`, where failures nobody is awaiting end up. Never throws:
- * it runs on timers and stream events.
- */
-export function logError(root: string, id: string, cause: unknown): void {
-  const text = cause instanceof Error ? (cause.stack ?? cause.message) : cause;
-  try {
-    appendFileSync(
-      join(root, "error.log"),
-      `${new Date().toISOString()} ${id} ${String(text)}\n`,
-    );
-  } catch {
-    // The root is the unwritable thing; there is no other place to say so.
   }
 }
 

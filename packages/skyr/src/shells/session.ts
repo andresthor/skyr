@@ -5,9 +5,9 @@
  */
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
+import { logError } from "../log.js";
 import type { PiModule } from "../pi.js";
 import { oneLine, quoted } from "../ui/text.js";
-import { logError } from "./exec.js";
 import {
   claimDelivery,
   groupAlive,

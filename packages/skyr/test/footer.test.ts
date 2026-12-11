@@ -405,6 +405,12 @@ test("a turn counts an extension message the model answered once stopped, not on
     timestamp: 0,
   });
   manager.appendCustomMessageEntry("skyr-peer", "read mid-run", true);
+  manager.appendMessage(
+    fauxAssistantMessage([fauxToolCall("read", { path: "y" })], {
+      stopReason: "length",
+    }),
+  );
+  manager.appendCustomMessageEntry("skyr-peer", "read after a cut-off", true);
   manager.appendMessage(fauxAssistantMessage("answered one"));
   manager.appendCustomMessageEntry("skyr-peer", "woke it", true);
   manager.appendMessage(fauxAssistantMessage("answered the peer"));

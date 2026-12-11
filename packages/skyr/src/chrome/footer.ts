@@ -176,7 +176,10 @@ function turnsOf(branch: readonly SessionEntry[]): number {
     } else if (message.role === "assistant") {
       if (prompt) turns++;
       prompt = false;
-      stopped = message.stopReason !== "toolUse";
+      // Pi runs on past a reply cut off with tool calls, failing them
+      stopped =
+        message.stopReason !== "toolUse" &&
+        !message.content.some((part) => part.type === "toolCall");
     }
   }
   return turns;

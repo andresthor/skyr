@@ -590,6 +590,34 @@ describe("bash rows", () => {
     expect(lines.at(-1)).toBe("   │ … 4 more lines");
   });
 
+  test("a failed row that starts at its reason counts the lines above it, and still shows three lines of the reason", async () => {
+    const host = await row({ command: "make" });
+    host.update({
+      content: text(
+        [
+          "building a",
+          "building b",
+          "error: b.c:3 undefined x",
+          "  in b.c",
+          "  at line 3",
+          "make: *** [b] Error 1",
+          "",
+          "Command exited with code 2",
+        ].join("\n"),
+      ),
+      isError: true,
+    });
+    const lines = plain(host.lines(80)).slice(2);
+    expect(lines.slice(0, 4)).toEqual([
+      "   │ … 2 earlier lines",
+      "   │ error: b.c:3 undefined x",
+      "   │   in b.c",
+      "   │   at line 3",
+    ]);
+    host.expand(true);
+    expect(plain(host.lines(80))[2]).toBe("   │ building a");
+  });
+
   test("a failed rail of 1000 lines hides the same count collapsed and expanded, and keeps the log path in reach", async () => {
     const output = Array.from({ length: 1000 }, (_, i) => `l${i + 1}`).join(
       "\n",
@@ -869,6 +897,8 @@ describe("read, write and edit rows", () => {
       content: [{ type: "text", text: "ok" }],
       details: { diff: "-1 a\n+1 b" },
     });
+    // Expanded, so every line of the fake colouring shows
+    host.expand(true);
     expect(host.lines(80).join("\n")).toContain("<dark>-1 a");
     host.lines(80);
     expect(renderDiff).toHaveBeenCalledTimes(1);
@@ -953,6 +983,36 @@ describe("read, write and edit rows", () => {
     expect(at(" 2 c")).not.toMatch(BACKGROUND);
     // The band runs to the rail's end, not just under the text
     expect(visibleWidth(at("+1 b"))).toBe(80 - 1);
+  });
+
+  test("collapsed, Pi colours the whole diff, context and all, so it pairs only lines that are side by side; the row then shows the changed lines", async () => {
+    vi.stubEnv("TERM", "xterm");
+    vi.stubEnv("NO_COLOR", "");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    // Pi's renderDiff pairs a lone removed line with the added line right after it
+    const renderDiff = vi.fn((diff: string) => diff);
+    const host = toolRowHost(
+      editRenderers(
+        await piRenderers("edit"),
+        renderDiff,
+        new Steps(() => false),
+      ),
+      { path: "a.ts" },
+    );
+    host.update({
+      content: text("ok"),
+      details: { diff: "-1 alpha one\n 2 kept\n+3 alpha two" },
+    });
+    // The bands pad each line to the rail's width
+    const collapsed = plain(host.lines(80))
+      .slice(2)
+      .map((line) => line.trimEnd());
+    expect(renderDiff).toHaveBeenCalledWith(
+      "-1 alpha one\n 2 kept\n+3 alpha two",
+    );
+    expect(collapsed).toEqual(["   │ -1 alpha one", "   │ +3 alpha two"]);
   });
 
   test("NO_COLOR and TERM=dumb emit no escape and no background from an edit row", async () => {
@@ -1394,6 +1454,36 @@ describe("rows of one model step", () => {
     expect(lines.join("\n")).toContain("src/a.ts:2: needle");
     // The host's row stands apart, after its own blank row
     expect(lines.filter((line) => line === "")).toHaveLength(2);
+  });
+
+  test("a read that returned an image stands apart from the block, so Pi's image sits under its own record", async () => {
+    const { resolvers, emit } = await registeredWithEvents();
+    emit("message_end", { message: assistantWith(["i1", "i2"]) });
+    const cwd = tree();
+    const args = { pattern: "needle", path: "src" };
+    const search = await builtinHost("grep", args, resolvers, {
+      toolCallId: "i1",
+    });
+    search.update(await realTool("grep", args, cwd));
+    const image = await builtinHost("read", { path: "a.png" }, resolvers, {
+      toolCallId: "i2",
+    });
+    image.update({
+      content: [
+        { type: "text", text: "Read image file [image/png]" },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+      ] as never,
+    });
+    const frame = () => plain([...search.lines(80), ...image.lines(80)]);
+    frame();
+    const lines = frame();
+    // The grep's block counts only the grep, and the read draws alone at the left edge
+    expect(lines.filter((line) => line.startsWith(" ● "))).toEqual([
+      " ● Searched 1 pattern",
+    ]);
+    expect(lines.some((line) => /^ ✓ read {5}a\.png +image$/.test(line))).toBe(
+      true,
+    );
   });
 
   test("an export through Pi's own exporter draws each call alone, and the live block it shares ids with is unchanged", async () => {

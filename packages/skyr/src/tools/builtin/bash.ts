@@ -169,8 +169,8 @@ export function bashView({
 
 /**
  * A failed call's rail: collapsed, from the first line that names what went wrong, so the reason
- * shows before the boilerplate after it, or its last lines when no line names it; expanded, all
- * of it. The log path stays in reach either way.
+ * shows before the boilerplate after it, under a count of the lines above it; or its last lines
+ * when no line names it; expanded, all of it. The log path stays in reach either way.
  */
 function failureRail(
   lines: readonly string[],
@@ -183,7 +183,13 @@ function failureRail(
     collapsed: TAIL_LINES,
     ink: "muted",
   } as const;
-  return at < 0
-    ? { ...shared, lines, tail: true }
-    : { ...shared, lines: lines.slice(at) };
+  if (at < 0) return { ...shared, lines, tail: true };
+  if (at === 0) return { ...shared, lines };
+  const { ellipsis } = glyphsOf(tierOf(process.env));
+  return {
+    ...shared,
+    // One more, so the count above takes no line from the reason
+    collapsed: TAIL_LINES + 1,
+    lines: [`${ellipsis} ${plural(at, "earlier line")}`, ...lines.slice(at)],
+  };
 }

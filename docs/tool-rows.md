@@ -7,8 +7,8 @@ and the time. A successful `bash` settles to its record: one short line of outpu
 is its record alone, so a quick call never shows output that vanishes as it settles; `ctrl+o`
 shows the last three lines so far. It has no clock: the working line carries the time. A failure
 shows its reason; for `bash`, the output from the first line that names what
-went wrong (an error, a failure, something missing), three lines and a count of the rest, so
-npm's closing boilerplate does not hide the reason; with no such line, its last three lines. The
+went wrong (an error, a failure, something missing), under a count of the lines above it, three
+lines and a count of the rest, so npm's closing boilerplate does not hide the reason; with no such line, its last three lines. The
 path of the full log, when Pi kept one, and `exit 2` stay in reach. `ctrl+o` shows the listing, the
 file or the output, up to 400 lines and a count of the rest. An `edit` shows its diff under the
 record: once its arguments are complete, the diff Pi computes from the file while the call runs;
@@ -36,7 +36,8 @@ marker; an answer that opens with a numbered list, code, a table or a quote is l
 because the anchor would change it. Pi's `Thinking...` line for hidden thinking is not drawn. With
 thinking shown (`ctrl+t`), thinking does not end a block, so a message's calls draw above its
 thinking. The blocks cover skyr's own tools as well as Pi's; another extension's tool between two
-calls, or a call whose result skyr does not recognise, ends one block and starts the next. In
+calls, a call whose result skyr does not recognise, or a `read` that returned an image (Pi
+draws the image under its own row) ends one block and starts the next. In
 fullscreen with the mouse on, a click anywhere in a block expands its first call. An HTML export
 draws each call alone. Added and removed diff lines sit on the success and error backgrounds,
 collapsed and expanded, in the colour tier only. `{"ui": {"blocks": false}}` in

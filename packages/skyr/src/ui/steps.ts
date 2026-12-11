@@ -27,12 +27,15 @@ interface StepMessage {
 
 /** What a row offers its block when it paints. */
 export interface Member {
-  /** Its record and rail, as it would draw alone; sets `hosted` when the host drew it. */
+  /** Its record and rail, as it would draw alone; sets `standsAlone` for what it drew. */
   draw(width: number): string[];
   /** The head of the record it drew last; undefined before its first paint. */
   head(): RecordSpec | undefined;
-  /** Whether its last draw was the host's own components, which keep their own result row. */
-  hosted(): boolean;
+  /**
+   * Whether its last draw must stand apart from a block: the host's own components keep their own
+   * result row, and Pi draws a result's images after the row's own lines.
+   */
+  standsAlone(): boolean;
 }
 
 interface Joined {

@@ -1,5 +1,6 @@
 /** The ledger rows of Pi's `read`, `write` and `edit`. */
 import type { ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { tierOf } from "../../ui/caps.js";
 import { plural } from "../../ui/format.js";
 import type { Fact } from "../../ui/record.js";
@@ -212,12 +213,20 @@ function changes(diff: string): string {
   return `+${lines.filter((c) => c === "+").length} ${minus}${lines.filter((c) => c === "-").length}`;
 }
 
-/** A diff's changed lines only: what a collapsed row shows of it. */
-const changedOnly = (diff: string): string =>
-  diff
-    .split("\n")
-    .filter((line) => changeOf(line) !== undefined)
-    .join("\n");
+/**
+ * A diff rail's changed lines only: what a collapsed row shows of it. Filtered after colouring, so
+ * Pi pairs a removed line with an added one only where they are adjacent in the whole diff.
+ */
+function changedOnly(
+  rail: ReturnType<typeof diffRail>,
+): ReturnType<typeof diffRail> {
+  return {
+    ...rail,
+    lines: rail.lines.filter(
+      (line) => changeOf(stripTerminalSequences(line)) !== undefined,
+    ),
+  };
+}
 
 function editViewOf(renderDiff: (diff: string) => string) {
   return ({
@@ -263,7 +272,9 @@ function editViewOf(renderDiff: (diff: string) => string) {
         ],
       },
       rail: {
-        ...diffRail(expanded ? diff : changedOnly(diff), renderDiff, memo),
+        ...(expanded
+          ? diffRail(diff, renderDiff, memo)
+          : changedOnly(diffRail(diff, renderDiff, memo))),
         collapsed: DIFF_LINES,
       },
     };

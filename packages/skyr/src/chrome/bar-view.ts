@@ -34,6 +34,8 @@ export interface BarView {
   readonly focused: string | undefined;
   /** Where the open tab's window of rows started last: kept while the highlight stays inside it. */
   readonly top: number;
+  /** The main agent is working: the working line carries the clock, so the pulse draws none. */
+  readonly busy: boolean;
 }
 
 /** The rows the open tab lists, in the order it lists them: failed rows first, then live rows oldest first. */
@@ -48,7 +50,14 @@ export function tabRows(
 }
 
 const NOUN: Record<BarTab, string> = { agents: "agent", shells: "shell" };
-const MAX_PIPS = 8;
+/** The states a group counts in words, in this order; a running row is what the count already says. */
+const STATE_WORDS: readonly Mark[] = [
+  "queued",
+  "failed",
+  "stopped",
+  "mixed",
+  "done",
+];
 /** The terminal rows the bar leaves to everything else: transcript, working line, editor, footer. */
 const RESERVED_ROWS = 7;
 /** The header and the bar's own trailing blank line. */
@@ -182,7 +191,7 @@ export function failureLine(row: BarRow): string {
 interface Parts {
   lead: boolean;
   groups: boolean;
-  pips: boolean;
+  states: boolean;
   elapsed: boolean;
   hint: boolean;
 }
@@ -190,7 +199,7 @@ interface Parts {
 const FULL: Parts = {
   lead: true,
   groups: true,
-  pips: true,
+  states: true,
   elapsed: true,
   hint: true,
 };
@@ -199,25 +208,26 @@ const FULL: Parts = {
 const ACTION_DROPS: readonly Parts[] = [
   FULL,
   { ...FULL, lead: false },
-  { ...FULL, lead: false, pips: false },
-  { ...FULL, lead: false, pips: false, elapsed: false },
-  { ...FULL, lead: false, pips: false, elapsed: false, hint: false },
+  { ...FULL, lead: false, states: false },
+  { ...FULL, lead: false, states: false, elapsed: false },
+  { ...FULL, lead: false, states: false, elapsed: false, hint: false },
 ];
 const FAILURE_DROPS: readonly Parts[] = [
   FULL,
-  { ...FULL, pips: false },
-  { ...FULL, pips: false, elapsed: false },
-  { ...FULL, pips: false, elapsed: false, hint: false },
-  { ...FULL, pips: false, elapsed: false, hint: false, groups: false },
+  { ...FULL, states: false },
+  { ...FULL, states: false, elapsed: false },
+  { ...FULL, states: false, elapsed: false, hint: false },
+  { ...FULL, states: false, elapsed: false, hint: false, groups: false },
 ];
 
 /**
  * ```
- * 3 agents • • □   1 shell •   › read                       1m04s  alt+a
- * × "Data review" · 429 rate limited · unseen  +1   3 agents • •  1m04s  alt+a
+ * 3 agents · 1 queued   1 shell   › read                       1m04s  alt+a
+ * × "Data review" · 429 rate limited · unseen  +1   3 agents  1m04s  alt+a
  * ```
  * A group per tab with live rows, a lead (the newest agent action, or the newest unseen failure,
- * which comes first), then the oldest row's elapsed time and the key that opens the bar.
+ * which comes first), then the oldest row's elapsed time (none while `busy`) and the key that
+ * opens the bar.
  */
 function pulse(
   view: BarView,
@@ -228,12 +238,11 @@ function pulse(
 ): string {
   const glyphs = glyphsOf(paint.mode);
   const ink = inkOf(paint);
-  const pip = (mark: Mark) => ink(glyphs.mark[mark], markToken[mark]);
   const space = width < 100 ? 2 : 3;
   const inner = width - 2;
 
   const idle = atRest(view, unseen);
-  const groups = (pips: boolean) =>
+  const groups = (states: boolean) =>
     idle
       ? ink("nothing running", "muted")
       : join(
@@ -241,19 +250,17 @@ function pulse(
             const rows = view[tab];
             if (rows.length === 0) return [];
             const title = plural(rows.length, NOUN[tab]);
-            const shown = rows.slice(0, MAX_PIPS).map((row) => pip(row.mark));
-            const more =
-              rows.length > MAX_PIPS
-                ? [ink(`+${rows.length - MAX_PIPS}`, "muted")]
+            const counted = STATE_WORDS.flatMap((mark) => {
+              const n = rows.filter((row) => row.mark === mark).length;
+              return n > 0
+                ? [
+                    ink(glyphs.sep, "muted"),
+                    ink(`${n} ${mark}`, markToken[mark]),
+                  ]
                 : [];
+            });
             return [
-              join(
-                [
-                  ink(title, "text", true),
-                  ...(pips ? [...shown, ...more] : []),
-                ],
-                1,
-              ),
+              join([ink(title, "text", true), ...(states ? counted : [])]),
             ];
           }),
           space,
@@ -294,10 +301,10 @@ function pulse(
   };
 
   const compose = (parts: Parts): Piece | undefined => {
-    const left = parts.groups ? groups(parts.pips) : gap(0);
+    const left = parts.groups ? groups(parts.states) : gap(0);
     const right = join(
       [
-        ...(parts.elapsed && live.length > 0
+        ...(parts.elapsed && live.length > 0 && !view.busy
           ? [ink(formatElapsed(now - oldest), "muted")]
           : []),
         ...(parts.hint ? [ink(keyLabel(BAR_KEYS.toggle), "muted")] : []),

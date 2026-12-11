@@ -13,7 +13,6 @@ import { loadPi } from "../pi.js";
 import { publishTasks } from "../tengi.js";
 import { canDraw } from "../ui/caps.js";
 import { plural } from "../ui/format.js";
-import type { Fact } from "../ui/record.js";
 import {
   failedRow,
   messageComponent,
@@ -25,6 +24,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { sanitize } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
@@ -145,10 +145,6 @@ function startingRow(args: Partial<Static<typeof Params>>): Row {
     background,
     subjectKind: "text",
   } as const;
-  // Foreground runs are on the bar; a background call returns before there is anything to point at
-  const live: Fact[] = background
-    ? []
-    : [{ text: "live below", kind: "explain" }];
   if (tasks.length > 1) {
     const names = tasks.flatMap(({ agent, description }) =>
       description === undefined
@@ -159,10 +155,8 @@ function startingRow(args: Partial<Static<typeof Params>>): Row {
       head: {
         ...head,
         subject: nameLists(names),
-        facts: [
-          { text: plural(tasks.length, "lane"), kind: "measure" },
-          ...live,
-        ],
+        count: tasks.length,
+        facts: [{ text: plural(tasks.length, "lane"), kind: "measure" }],
       },
     };
   }
@@ -179,7 +173,6 @@ function startingRow(args: Partial<Static<typeof Params>>): Row {
         ...(only?.cwd
           ? [{ text: `in ${sanitize(only.cwd)}`, kind: "extra" } as const]
           : []),
-        ...live,
       ],
     },
   };
@@ -221,6 +214,7 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
             background: true,
             subject: [plural(lanes.length, "lane")],
             subjectKind: "text",
+            count: lanes.length,
             facts: [{ text: "answers arrive here", kind: "explain" }],
           },
           children: lanes.map((run, i) => startedRecord(run, branchOf(i))),
@@ -254,7 +248,11 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
   };
 }
 
-export function registerSubagent(pi: ExtensionAPI, bar: BarHandle): void {
+export function registerSubagent(
+  pi: ExtensionAPI,
+  bar: BarHandle,
+  steps: Steps,
+): void {
   let loaded: Awaited<ReturnType<typeof loadAgents>> = {
     agents: new Map(),
     errors: [],
@@ -324,7 +322,7 @@ export function registerSubagent(pi: ExtensionAPI, bar: BarHandle): void {
         details: started,
       };
     },
-    ...toolRenderers<Static<typeof Params>>(callRow),
+    ...toolRenderers<Static<typeof Params>>(callRow, undefined, steps),
   });
 
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, options, theme) =>

@@ -21,6 +21,7 @@ import { loadPi } from "../src/pi.js";
 import { registerShells, wireShells } from "../src/shells/index.js";
 import { groupAlive, readOutcome } from "../src/shells/job.js";
 import { type ShellSnapshot, titleOf } from "../src/shells/store.js";
+import { Steps } from "../src/ui/steps.js";
 import {
   expectInert,
   HOSTILE,
@@ -112,6 +113,8 @@ async function sessionStart(
     agentDirIsFile?: boolean;
     settings?: Record<string, unknown>;
     platform?: NodeJS.Platform;
+    /** The index rows join blocks through; default one with blocks off. */
+    steps?: Steps;
   } = {},
 ) {
   const piModule = await loadPi();
@@ -120,6 +123,7 @@ async function sessionStart(
     (event: unknown, ctx: ExtensionContext) => unknown
   >();
   const registered: string[] = [];
+  const tools: ToolDefinition[] = [];
   const notices: string[] = [];
   const parameters = Type.Object(
     Object.fromEntries(
@@ -139,7 +143,10 @@ async function sessionStart(
     getSettings: () => o.settings ?? {},
     getAllTools: () => [],
     getActiveTools: () => ["bash"],
-    registerTool: (t: { name: string }) => registered.push(t.name),
+    registerTool: (t: ToolDefinition) => {
+      registered.push(t.name);
+      tools.push(t);
+    },
   });
   registerShells(
     pi,
@@ -152,6 +159,7 @@ async function sessionStart(
     } as unknown as typeof piModule,
     "self" in o ? o.self : "owner-token",
     NO_BAR,
+    o.steps ?? new Steps(() => false),
   );
   const ctx = {
     mode: "tui",
@@ -173,7 +181,7 @@ async function sessionStart(
   onTestFinished(async () => {
     await handlers.get("session_shutdown")?.({}, ctx);
   });
-  return { registered, notices };
+  return { registered, tools, notices };
 }
 
 describe("registerShells step-aside", () => {
@@ -661,6 +669,7 @@ async function shellMessageRenderer(): Promise<MessageRenderer> {
     await loadPi(),
     "owner-token",
     NO_BAR,
+    new Steps(() => false),
   );
   if (!draw) throw new Error("skyr registered no renderer for skyr.shell");
   return draw;
@@ -776,6 +785,32 @@ describe("the transcript", () => {
 });
 
 describe("bash_stop's row", () => {
+  test("joins the block of the calls around it, so a step of stops is one block", async () => {
+    const steps = new Steps(() => true);
+    steps.note({
+      role: "assistant",
+      timestamp: 1,
+      content: ["s1", "s2"].map((id) => ({
+        type: "toolCall",
+        id,
+        name: "bash_stop",
+      })),
+    });
+    const { tools } = await sessionStart({ steps });
+    const tool = tools.find((t) => t.name === "bash_stop");
+    if (!tool) throw new Error("no bash_stop");
+    const hosts = ["s1", "s2"].map((toolCallId) =>
+      toolRowHost(tool, { id: "ab12cd34" }, { toolCallId }),
+    );
+    const frame = () => screenOf(hosts.flatMap((host) => host.lines(100)));
+    frame();
+    const lines = frame();
+    expect(lines.filter((line) => line === "")).toHaveLength(1);
+    expect(lines.filter((line) => line.startsWith(" ● "))).toEqual([
+      " ● Stopped 2 runs…",
+    ]);
+  });
+
   test("is the call, then a stop record with the job's time, and fits 20 columns", async () => {
     let reply = call(slow(gateFile()), "c1");
     const rt = await shellRuntime({

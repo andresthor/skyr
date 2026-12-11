@@ -25,6 +25,7 @@ import { type Component, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { registerAskUser } from "../src/ask-user/index.js";
+import { Steps } from "../src/ui/steps.js";
 import {
   agentFile,
   call,
@@ -164,15 +165,18 @@ function registered(
 ): AskTool {
   let tool: AskTool | undefined;
   const handlers = new Map<string, (event: unknown, ctx: unknown) => void>();
-  registerAskUser({
-    registerTool: (t: AskTool) => {
-      tool = t;
-    },
-    on: (event: string, fn: (event: unknown, ctx: unknown) => void) =>
-      handlers.set(event, fn),
-    events,
-    getThinkingLevel: thinking,
-  } as unknown as ExtensionAPI);
+  registerAskUser(
+    {
+      registerTool: (t: AskTool) => {
+        tool = t;
+      },
+      on: (event: string, fn: (event: unknown, ctx: unknown) => void) =>
+        handlers.set(event, fn),
+      events,
+      getThinkingLevel: thinking,
+    } as unknown as ExtensionAPI,
+    new Steps(() => false),
+  );
   // null: Pi builds the first loadout before session_start has run
   if (mode)
     handlers.get("session_start")?.({ type: "session_start" }, { mode });

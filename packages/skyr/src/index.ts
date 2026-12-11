@@ -14,6 +14,7 @@ import { registerSubagent } from "./subagent/index.js";
 import { registerBuiltinRows } from "./tools/builtin-rows.js";
 import { registerWebFetch } from "./tools/web-fetch.js";
 import { registerWebSearch } from "./tools/web-search.js";
+import { registerTranscript } from "./transcript.js";
 import { registerVoice } from "./voice/index.js";
 
 /**
@@ -24,18 +25,23 @@ import { registerVoice } from "./voice/index.js";
 export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   reportSkyrFile(pi);
   const chrome = registerChrome(pi);
-  registerWebFetch(pi);
-  registerWebSearch(pi);
+  const transcript = registerTranscript(pi);
+  const { steps } = transcript;
+  registerWebFetch(pi, steps);
+  registerWebSearch(pi, steps);
   registerVoice(pi, chrome.editor);
-  registerSubagent(pi, chrome.bar);
-  registerAskUser(pi);
-  registerAdvisor(pi);
+  registerSubagent(pi, chrome.bar, steps);
+  registerAskUser(pi, steps);
+  registerAdvisor(pi, steps);
   const piModule = await loadPi();
-  await registerBuiltinRows(pi, piModule);
+  await Promise.all([
+    transcript.ready,
+    registerBuiltinRows(pi, piModule, steps),
+  ]);
   // Read in the factory, so the shells' `session_start` registers `bash` before its first await.
   // A ps that does not answer leaves Pi unidentified, so the shells step aside
   const self = (await identify(process.pid).catch(() => undefined))?.token;
-  registerShells(pi, piModule, self, chrome.bar);
+  registerShells(pi, piModule, self, chrome.bar, steps);
 }
 
 export default async function skyr(pi: ExtensionAPI): Promise<void> {

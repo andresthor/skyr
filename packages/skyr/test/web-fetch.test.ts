@@ -426,6 +426,7 @@ function registered(): Captured {
     registerShortcut: () => {},
     registerMessageRenderer: () => {},
     registerToolRenderer: () => {},
+    registerMarkdownTransformer: () => {},
     on: () => {},
   } as unknown as ExtensionAPI;
   registerSkyr(pi);

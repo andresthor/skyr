@@ -1,6 +1,9 @@
 /** The ledger row of Pi's `bash`, and of the job skyr's `bash` moves to the background. */
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { isShellSnapshot, titleOf } from "../../shells/store.js";
 import { shellRow } from "../../shells/view.js";
+import { glyphsOf, tierOf } from "../../ui/caps.js";
+import { plural } from "../../ui/format.js";
 import type { Fact } from "../../ui/record.js";
 import {
   durationFact,
@@ -26,6 +29,13 @@ interface BashArgs {
 }
 
 const TAIL_LINES = 3;
+
+/** An output this short says what it is on the record itself. */
+const INLINE_WIDTH = 40;
+
+/** A line that names what went wrong, which a failure's rail starts at rather than at npm's last words. */
+const REASON =
+  /\b(?:error|errors|fail|failed|failure|fatal|exception|panic|denied|not found|missing|cannot|can't|unable)\b|✖|✗/i;
 
 /** The notice Pi ends truncated output with. */
 const CUT = /\n\n\[Showing [^\n]*\]$/;
@@ -72,7 +82,11 @@ export function bashView({
   };
   if (!settled) {
     const timeout = numOf(args.timeout);
-    const tail = outputLines(textOf(partial ?? [])).slice(-TAIL_LINES);
+    // Collapsed, a running row is its record alone, as it settles: output that showed only while a
+    // quick call ran would flash and vanish. Expanded, it follows the output
+    const tail = expanded
+      ? outputLines(textOf(partial ?? [])).slice(-TAIL_LINES)
+      : [];
     return {
       head: {
         ...head,
@@ -92,7 +106,7 @@ export function bashView({
   const details = detailsOf(settled.details, BASH_DETAILS);
   if (!details) return undefined;
   if (isShellSnapshot(details.job))
-    return shellRow(details.job, { verb: "bash", expanded });
+    return shellRow(details.job, { verb: "bash", expanded, moved: true });
   const text = textOf(settled.content);
   const cut = limited(details);
   const fullOutput = strOf(details.fullOutputPath);
@@ -112,13 +126,7 @@ export function bashView({
           ...durationFact(settled),
         ],
       },
-      rail: {
-        lines: outputLines(output),
-        foot: logLines(fullOutput),
-        collapsed: TAIL_LINES,
-        tail: true,
-        ink: "muted",
-      },
+      rail: failureRail(outputLines(output), fullOutput, expanded),
     };
   }
   const output = cut ? withoutNotice(text) : text;
@@ -126,20 +134,56 @@ export function bashView({
     ...(cut ? [{ text: "truncated", kind: "extra" } as const] : []),
     ...durationFact(settled),
   ];
-  const lines = outputLines(output);
+  const lines = output.trim() === "(no output)" ? [] : outputLines(output);
+  const only = lines.length === 1 ? sanitize(lines[0] ?? "").trim() : "";
+  // A settled success is one line; what it printed is under ctrl+o, or on the line when it is short
+  const summary: Fact[] =
+    only !== "" && visibleWidth(only) <= INLINE_WIDTH
+      ? [
+          {
+            text: `${glyphsOf(tierOf(process.env)).to} ${only}`,
+            kind: "measure",
+          },
+        ]
+      : lines.length > 0
+        ? [{ text: plural(lines.length, "line"), kind: "measure" }]
+        : [];
   return {
-    head: { ...head, mark: "done", facts },
-    // The tail the running row showed stays: the transcript must not jump when a call settles
-    ...(lines.length > 0 && output.trim() !== "(no output)"
+    head: {
+      ...head,
+      mark: "done",
+      facts: expanded ? facts : [...summary, ...facts],
+    },
+    ...(expanded && lines.length > 0
       ? {
           rail: {
             lines,
             foot: logLines(fullOutput),
-            collapsed: TAIL_LINES,
-            tail: true,
+            collapsed: lines.length,
             ink: "muted" as const,
           },
         }
       : {}),
   };
+}
+
+/**
+ * A failed call's rail: collapsed, from the first line that names what went wrong, so the reason
+ * shows before the boilerplate after it, or its last lines when no line names it; expanded, all
+ * of it. The log path stays in reach either way.
+ */
+function failureRail(
+  lines: readonly string[],
+  fullOutput: string | undefined,
+  expanded: boolean,
+): NonNullable<Row["rail"]> {
+  const at = expanded ? -1 : lines.findIndex((line) => REASON.test(line));
+  const shared = {
+    foot: logLines(fullOutput),
+    collapsed: TAIL_LINES,
+    ink: "muted",
+  } as const;
+  return at < 0
+    ? { ...shared, lines, tail: true }
+    : { ...shared, lines: lines.slice(at) };
 }

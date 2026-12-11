@@ -140,16 +140,25 @@ const themeOnce = () => {
 export function toolRowHost(
   definition: ToolRenderers,
   args: unknown,
-  { outputPad = 1 }: { outputPad?: number } = {},
+  {
+    outputPad = 1,
+    toolCallId = "call-1",
+    requestRender = () => {},
+  }: {
+    outputPad?: number;
+    toolCallId?: string;
+    /** Pi's request for another frame, which `context.invalidate` makes. */
+    requestRender?: () => void;
+  } = {},
 ) {
   themeOnce();
   const component = new ToolExecutionComponent(
     "probe",
-    "call-1",
+    toolCallId,
     args,
     { outputPad },
     definition,
-    { requestRender() {} } as never,
+    { requestRender } as never,
     process.cwd(),
   );
   return {
@@ -295,7 +304,11 @@ export async function builtinHost(
   name: BuiltinTool,
   args: unknown,
   resolvers: Parameters<typeof resolveChain>[0] = [],
-  options: { outputPad?: number } = {},
+  options: {
+    outputPad?: number;
+    toolCallId?: string;
+    requestRender?: () => void;
+  } = {},
 ) {
   const base = await piRenderers(name);
   const renderers = resolveChain(resolvers, name, () => base);

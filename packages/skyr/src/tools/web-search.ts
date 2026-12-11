@@ -16,6 +16,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { oneLine, sanitize } from "../ui/text.js";
 import { redactUrl, withTimeout } from "./net.js";
 
@@ -550,7 +551,7 @@ function searchRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
   };
 }
 
-export function registerWebSearch(pi: ExtensionAPI): void {
+export function registerWebSearch(pi: ExtensionAPI, steps?: Steps): void {
   pi.registerTool({
     name: "web_search",
     label: "Web Search",
@@ -580,6 +581,6 @@ export function registerWebSearch(pi: ExtensionAPI): void {
         structuredContent: { provider, results },
       };
     },
-    ...toolRenderers<Static<typeof Params>>(searchRow),
+    ...toolRenderers<Static<typeof Params>>(searchRow, undefined, steps),
   });
 }

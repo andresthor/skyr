@@ -16,7 +16,9 @@ export type Token =
   | "warning"
   | "success"
   | "toolTitle"
-  | "selectedBg";
+  | "selectedBg"
+  | "toolSuccessBg"
+  | "toolErrorBg";
 
 /**
  * The part of Pi's Theme skyr draws with. Colours reach `style` as values from `colors`, never

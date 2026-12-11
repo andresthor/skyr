@@ -135,6 +135,24 @@ test("the glyph is the line while bash runs and the star pulse after it ends", (
   );
 });
 
+test("the text says Working while a call runs and after it ends, so a quick call changes no word on the line", () => {
+  const working = fakeWorking();
+  working.agentStart();
+  const ed = lineEditor(CustomEditor, { working });
+  ed.setWorkingStatusIndicator(skyrIndicator());
+  const words = () =>
+    stripTerminalSequences(ed.render(60)[0] ?? "")
+      .trim()
+      .slice(1)
+      .replace(/\(.*$/, "")
+      .trim();
+  expect(words()).toBe("Working");
+  working.toolStart("a", "bash", { command: "pnpm lint" });
+  expect(words()).toBe("Working");
+  working.toolEnd("a");
+  expect(words()).toBe("Working");
+});
+
 test("the glyph is sand while only a subagent call runs", () => {
   const working = fakeWorking();
   working.agentStart();
@@ -492,14 +510,4 @@ test('the interrupt hint still reads "escape interrupt" while the bar is open', 
   const ed = mountedEditor(ctx.ui);
   ed.setWorkingStatusIndicator(skyrIndicator());
   expect(plain(ed.render(60))[0]).toContain("escape interrupt");
-});
-
-test("under TERM=dumb a long action reaches the screen as printable ASCII", () => {
-  const working = fakeWorking();
-  working.agentStart();
-  working.toolStart("a", "bash", { command: "a".repeat(400) });
-  const ed = lineEditor(CustomEditor, { working, paint: testPaint("ascii") });
-  ed.setWorkingStatusIndicator(skyrIndicator("Working", testPaint("ascii")));
-  for (const width of [40, 100, 200])
-    expect(ed.render(width)[0]).toMatch(/^[\x20-\x7e]*$/);
 });

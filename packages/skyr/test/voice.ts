@@ -168,6 +168,8 @@ const CORTI_DARK = {
   success: parseColor("#8cb369"),
   toolTitle: parseColor("#d4d4d4"),
   selectedBg: parseColor("#2a2d3a"),
+  toolSuccessBg: parseColor("#2a2d3a"),
+  toolErrorBg: parseColor("#2a2d3a"),
 };
 
 /**
@@ -370,6 +372,7 @@ function fakePi(): { pi: ExtensionAPI; captured: Captured } {
     registerTool: () => {},
     registerMessageRenderer: () => {},
     registerToolRenderer: () => {},
+    registerMarkdownTransformer: () => {},
   };
   return { pi: pi as unknown as ExtensionAPI, captured };
 }
@@ -393,7 +396,7 @@ export function registeredVoice(
   }) as unknown as typeof fetch;
   const host = createEditorHost({
     working: fakeWorking(),
-    bar: o.bar ?? createBar(),
+    bar: o.bar ?? createBar(() => false),
     mode: o.mode,
     ownFrames: () => loaderIndicator(testPaint(o.mode)).frames ?? [],
   });

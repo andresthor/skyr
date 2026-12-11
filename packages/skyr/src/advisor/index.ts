@@ -23,6 +23,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import {
   oneLine,
   quoted,
@@ -155,7 +156,7 @@ function adviceResult(reply: Reply, spec: string) {
   return { content: [{ type: "text" as const, text }], details, usage };
 }
 
-export function registerAdvisor(pi: ExtensionAPI): void {
+export function registerAdvisor(pi: ExtensionAPI, steps: Steps): void {
   let advisor: AdvisorModel | undefined;
   let credentialsReported = false;
 
@@ -252,7 +253,7 @@ export function registerAdvisor(pi: ExtensionAPI): void {
         .result();
       return adviceResult(reply, spec);
     },
-    ...toolRenderers<Record<string, never>>(adviceRow),
+    ...toolRenderers<Record<string, never>>(adviceRow, undefined, steps),
   });
 
   pi.on("session_start", async (_event, ctx) => {

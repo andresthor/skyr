@@ -1,5 +1,6 @@
 /**
- * A ledger record: one transcript line, `mark verb subject ……… facts handle`, with no background.
+ * A ledger record: one transcript line, `mark verb subject ……… facts handle`, with no background;
+ * only a diff on the rail under it draws one.
  * Narrowing the pane drops its parts in a fixed order, because the subject says what the row is
  * about and the facts only qualify it: the handle, then decoration, then alternate subjects, then
  * counts and durations, and only then the subject itself, cut to a floor. A fact that explains
@@ -7,7 +8,11 @@
  * hides why it failed is worse than one that hides what it was; below it the subject keeps
  * its floor and the reason gives way.
  */
-import { sliceByColumn, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  sliceByColumn,
+  stripTerminalSequences,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { glyphsOf, type Mark } from "./caps.js";
 import { fitToWidth } from "./fit.js";
 import { markToken, type Paint, styled, type Token } from "./palette.js";
@@ -39,6 +44,8 @@ export interface RecordSpec {
   readonly facts: readonly Fact[];
   /** 8 hex characters, dim, last. */
   readonly handle?: string;
+  /** How many of its verb's things one call did, such as an agent call's lanes; one when absent. Not drawn. */
+  readonly count?: number;
 }
 
 /** Text and the ink it is drawn in. */
@@ -292,13 +299,13 @@ export function railRoom(paint: Paint, width: number, pad: number): number {
 
 /**
  * The lines under a record: `  │ line`, the rail dim and the line in `ink`, each line cut with
- * the tier's ellipsis. Lines arrive sanitized; with `styled` ink they also carry their own
- * colour, and are only cut.
+ * the tier's ellipsis. Lines arrive sanitized; with `styled` and `diff` ink they also carry their
+ * own colour, and are only cut; `diff` lays an added or removed line on its background.
  */
 export function drawRail(
   paint: Paint,
   lines: readonly string[],
-  ink: "muted" | "text" | "styled",
+  ink: "muted" | "text" | "styled" | "diff",
   width: number,
   pad: number,
 ): string[] {
@@ -307,10 +314,35 @@ export function drawRail(
   const room = railRoom(paint, width, pad);
   return lines.map((line) => {
     const cut = fitToWidth(line, room, ellipsis);
+    const body =
+      ink === "styled"
+        ? cut
+        : ink === "diff"
+          ? diffLine(paint, cut, room)
+          : styled(paint, cut, { fg: colors[ink] });
     return fitToWidth(
-      `${" ".repeat(pad)}  ${styled(paint, `${rail} `, { fg: colors.dim })}${ink === "styled" ? cut : styled(paint, cut, { fg: colors[ink] })}`,
+      `${" ".repeat(pad)}  ${styled(paint, `${rail} `, { fg: colors.dim })}${body}`,
       width,
       "",
     );
   });
+}
+
+/**
+ * A coloured diff line on the background of what it does, across the rail's whole room, so an
+ * added or removed line reads as a band: `+` on the success background, `-` on the error one.
+ * The line keeps its own foreground, which resets only the foreground. Only the colour tier
+ * draws a background.
+ */
+function diffLine(paint: Paint, line: string, room: number): string {
+  const kind = stripTerminalSequences(line).charAt(0);
+  const bg =
+    kind === "+"
+      ? paint.theme.colors.toolSuccessBg
+      : kind === "-"
+        ? paint.theme.colors.toolErrorBg
+        : undefined;
+  if (!bg || paint.mode !== "color") return line;
+  const fill = " ".repeat(Math.max(0, room - visibleWidth(line)));
+  return styled(paint, `${line}${fill}`, { bg });
 }

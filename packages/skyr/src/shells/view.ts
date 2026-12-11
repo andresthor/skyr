@@ -61,13 +61,23 @@ export function listingLines(
   );
 }
 
-/** How a job's life ended, for a transcript record: its mark and the words that explain it. */
-function endOf(job: ShellSnapshot): { mark: Mark; why: string; exit?: string } {
+/**
+ * How a job's life ended, for a transcript record: its mark and the words that explain it. A
+ * running job on the record of the call that moved it says so, since that record is never
+ * redrawn when the job ends; elsewhere a running job is still running.
+ */
+function endOf(
+  job: ShellSnapshot,
+  moved: boolean,
+): { mark: Mark; why: string; exit?: string } {
   const exit = job.exitCode === undefined ? undefined : `exit ${job.exitCode}`;
   if (job.lingering) return { mark: "mixed", why: "lingering", exit };
   switch (job.status) {
     case "running":
-      return { mark: "running", why: "still running" };
+      return {
+        mark: "running",
+        why: moved ? "moved to the background" : "still running",
+      };
     case "done":
       return { mark: "done", why: exit ?? "exited" };
     case "failed":
@@ -96,9 +106,13 @@ function endOf(job: ShellSnapshot): { mark: Mark; why: string; exit?: string } {
  */
 export function shellRow(
   job: ShellSnapshot,
-  { verb, expanded }: { verb: "bash" | "stop"; expanded: boolean },
+  {
+    verb,
+    expanded,
+    moved = false,
+  }: { verb: "bash" | "stop"; expanded: boolean; moved?: boolean },
 ): Row {
-  const { mark, why, exit } = endOf(job);
+  const { mark, why, exit } = endOf(job, moved);
   const ended = mark !== "running";
   const { from } = glyphsOf(tierOf(process.env));
   const took =

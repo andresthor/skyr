@@ -9,7 +9,7 @@ import type { BarRow } from "../src/chrome/bar.js";
 import { type BarView, barLines } from "../src/chrome/bar-view.js";
 import type { Tier } from "../src/ui/caps.js";
 import { keyLabel } from "../src/ui/hint.js";
-import type { Paint } from "../src/ui/palette.js";
+import { markToken, type Paint } from "../src/ui/palette.js";
 import { sanitize } from "../src/ui/text.js";
 import { plainTheme } from "./session.js";
 import { CORPUS, WIDTHS_SWEEP } from "./ui.js";
@@ -40,6 +40,7 @@ const view = (rows: Partial<BarView>): BarView => ({
   slots: { agents: new Map(), shells: new Map() },
   focused: undefined,
   top: 0,
+  busy: false,
   ...rows,
 });
 
@@ -73,7 +74,7 @@ test("a pulse is one row plus the bar's own trailing blank", () => {
   expect(lines).toHaveLength(2);
   expect(lines[1]).toBe("");
   expect(lines[0]).toMatch(
-    new RegExp(`^ 1 agent •   › read {2,}1m04s {2}${HINT} $`),
+    new RegExp(`^ 1 agent   › read {2,}1m04s {2}${HINT} $`),
   );
   expect(visibleWidth(lines[0] ?? "")).toBe(100);
 });
@@ -87,27 +88,36 @@ const THREE = view({
   shells: [row({ startedAt: 20_000, background: true })],
 });
 
-test("the pulse shows a group per tab with a pip per row, the newest action, the oldest elapsed and the key", () => {
+test("the pulse shows a group per tab with its count and, in words, the rows not simply running, then the newest action, the oldest elapsed and the key", () => {
   const [pulse] = textOf(draw(THREE, plain(), 120, 64_000));
   expect(pulse).toMatch(
-    /^ 3 agents • □ • {3}1 shell • {3}› read {2,}1m04s {2}/,
+    /^ 3 agents · 1 queued {3}1 shell {3}› read {2,}1m04s {2}/,
   );
   expect(pulse?.trimEnd().endsWith(keyLabel("alt+a"))).toBe(true);
 });
 
-test("groups sit 3 spaces apart, 2 under 100 columns", () => {
-  expect(textOf(draw(THREE, plain(), 120, 0))[0]).toContain("•   1 shell");
-  const narrow = textOf(draw(THREE, plain(), 90, 0))[0];
-  expect(narrow).toContain("•  1 shell");
-  expect(narrow).not.toContain("•   1 shell");
+test("while the main agent works the pulse draws no clock of its own: the working line has the one on screen", () => {
+  const [pulse] = textOf(draw({ ...THREE, busy: true }, plain(), 120, 64_000));
+  expect(pulse).not.toMatch(/\d+s/);
+  expect(pulse).toMatch(/^ 3 agents · 1 queued {3}1 shell {3}› read /);
+  expect(pulse?.trimEnd().endsWith(keyLabel("alt+a"))).toBe(true);
 });
 
-test("more than eight rows show eight pips and a count of the rest", () => {
+test("groups sit 3 spaces apart, 2 under 100 columns", () => {
+  expect(textOf(draw(THREE, plain(), 120, 0))[0]).toContain("queued   1 shell");
+  const narrow = textOf(draw(THREE, plain(), 90, 0))[0];
+  expect(narrow).toContain("queued  1 shell");
+  expect(narrow).not.toContain("queued   1 shell");
+});
+
+test("however many rows run, a group is its count and one word per other state, so it does not grow with the rows", () => {
   const many = view({
-    agents: Array.from({ length: 11 }, (_, i) => row({ id: `id${i}` })),
+    agents: Array.from({ length: 11 }, (_, i) =>
+      row({ id: `id${i}`, mark: i < 2 ? "queued" : "running" }),
+    ),
   });
   const [pulse] = textOf(draw(many, plain(), 120, 0));
-  expect(pulse).toContain("11 agents • • • • • • • • +3");
+  expect(pulse).toMatch(/^ 11 agents · 2 queued {2,}/);
 });
 
 /** The widest pane at which `part` is gone, scanning down from 150 columns. */
@@ -119,10 +129,10 @@ function goneAt(shown: BarView, part: RegExp): number {
   return 0;
 }
 
-test("the pulse drops its lead, then its pips, then elapsed, then the hint as the pane narrows", () => {
+test("the pulse drops its lead, then its state words, then elapsed, then the hint as the pane narrows", () => {
   const gone = {
     lead: goneAt(THREE, /›/),
-    pips: goneAt(THREE, /[•□]/),
+    pips: goneAt(THREE, /queued/),
     elapsed: goneAt(THREE, /1m04s/),
     hint: goneAt(THREE, new RegExp(HINT)),
     counts: goneAt(THREE, /3 agents.*1 shell/),
@@ -182,10 +192,10 @@ test("the ascii tier draws the pulse with no escape and no non-ASCII character",
   );
   for (const line of lines) expect(line).toMatch(/^[\x20-\x7e]*$/);
   expect(lines[0]).toContain("> bash");
-  expect(lines[0]).toContain("* o");
+  expect(lines[0]).toContain("2 agents - 1 queued");
 });
 
-test("states stay distinct with colour stripped: queued, running and failed have their own marks", () => {
+test("states stay distinct with colour stripped: queued and failed are counted in words, running is the count itself", () => {
   const marks = view({
     agents: [
       row({ mark: "queued" }),
@@ -194,11 +204,16 @@ test("states stay distinct with colour stripped: queued, running and failed have
     ],
   });
   expect(textOf(draw(marks, testPaint("mono"), 120, 0))[0]).toContain(
-    "3 agents □ • ×",
+    "3 agents · 1 queued · 1 failed",
   );
   expect(textOf(draw(marks, testPaint("ascii"), 120, 0))[0]).toContain(
-    "3 agents o * x",
+    "3 agents - 1 queued - 1 failed",
   );
+  const paint = testPaint();
+  const runs = styledRuns(draw(marks, paint, 120, 0)[0] ?? "");
+  const inkOf = (text: string) => runs.find((run) => run.text === text)?.fg;
+  expect(inkOf("1 queued")).toEqual(paint.theme.colors[markToken.queued]);
+  expect(inkOf("1 failed")).toEqual(paint.theme.colors[markToken.failed]);
 });
 
 const FAILED = row({
@@ -223,7 +238,7 @@ test("an unseen failure leads the pulse, its reason in bold", () => {
 
   const [pulse] = textOf(draw(led, plain(), 140, 64_000));
   expect(pulse).toMatch(
-    /^ × "Data review" · 429 rate limited · unseen {2}\+1 {3}2 agents • • {2,}1m04s {2}/,
+    /^ × "Data review" · 429 rate limited · unseen {2}\+1 {3}2 agents {2,}1m04s {2}/,
   );
   expect(pulse).not.toContain("› read");
   const reason = styledRuns(draw(led, testPaint(), 140, 0)[0] ?? "").find(

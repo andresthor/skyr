@@ -163,9 +163,8 @@ export function withWorkingLine<B extends EditorClass>(
       const now = Date.now();
       const state = working.state();
       const isWorking = held.kind === "working";
-      // The agent's own action reads better than "Working"; Pi's text is all the other kinds have
-      const text =
-        (isWorking ? state.action : undefined) ?? sanitize(rest).trim();
+      // Pi's own text, never the running tool's: a quick call would flash its name and vanish
+      const text = sanitize(rest).trim();
       const age = now - this.heldSince;
       const glyph = frameAt(
         variantFor(situationOf(held.kind, state.tools), paint.mode),

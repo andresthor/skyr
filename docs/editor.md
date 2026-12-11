@@ -2,8 +2,11 @@
 
 While Pi works, the editor draws a working line above its top rule: a spinner that follows
 what the agent does (a star pulse while it thinks, a line while a tool runs, sand while it waits
-on subagents, a sparkle while Pi retries or compacts), the running tool and what it works on or
-else Pi's working message, the time since the run began and the interrupt key. Pi's own loader,
+on subagents, a sparkle while Pi retries or compacts), Pi's working message, the time the run
+has taken and the interrupt key. It does not name the running tool: that is its row's job, and a
+quick call would flash its name and vanish. A dialog that waits
+on you, such as a question, stops that time until you answer: it counts the agent's work, not
+yours. Pi's own loader,
 shown where skyr's editor is not installed, uses the same star pulse. `NO_COLOR` drops the
 shimmer on the text, and `TERM=dumb` gets an ASCII line.
 

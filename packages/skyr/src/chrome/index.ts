@@ -22,8 +22,8 @@ const ABOUT_SWITCH = "Switch skyr's bar between its AGENTS and SHELLS tabs";
 
 /** Call before the features register: its `session_start` must run before theirs. */
 export function registerChrome(pi: ExtensionAPI): Chrome {
-  const bar = createBar();
   const working = trackWorking(pi);
+  const bar = createBar(() => working.state().since !== undefined);
   // The frames Pi's loader holds now; the working line draws only for an indicator it recognises as these
   let ownFrames: readonly string[] = [];
   const editor = createEditorHost({ working, bar, ownFrames: () => ownFrames });

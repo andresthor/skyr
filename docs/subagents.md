@@ -51,7 +51,8 @@ time and id; several tasks get a header with their shared mark (`!` for a mix) a
 under it. An HTML export draws each finished skyr row (for the built-in tools, `grep` and `find`
 only: Pi's export template draws the others itself) with its running head above it, because Pi
 gives the export's call no sign of being finished. A bar above the editor shows what runs: nothing at rest; while subagents or shells
-run, one line with a mark per run, the latest action and the longest running time; a failed
+run, one line with a count per kind (`3 agents · 1 queued`, naming any state but running), the latest action and, while Pi itself is idle, the longest
+running time (while it works, the working line's time is the one shown); a failed
 background subagent or shell leads it, with its reason, until you open the bar. `alt+a` opens and
 closes the bar and `alt+s` switches between its AGENTS and SHELLS tabs; `/subagents` and `/shells`
 open the bar on their tab (on macOS `alt` needs Option-as-Meta; the commands always work). An open bar lists

@@ -574,12 +574,8 @@ test("a shimmed call's row renders its lanes from the raw arguments", async () =
       .trim()
       .split(/ {2,}/);
   };
-  expect(line("string")).toEqual([
-    "• agent",
-    'scout "a" "b"',
-    "2 lanes · live below",
-  ]);
-  expect(line("lone")).toEqual(["• agent", 'scout "a"', "live below"]);
+  expect(line("string")).toEqual(["• agent", 'scout "a" "b"', "2 lanes"]);
+  expect(line("lone")).toEqual(["• agent", 'scout "a"']);
 });
 
 test("an old flat task call is refused, naming its keys", async () => {

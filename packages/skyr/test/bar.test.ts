@@ -85,7 +85,7 @@ test("a running child shows in the pulse and the pulse goes when it ends, leavin
   const run = parent.session.prompt("go");
   await held.entered;
   expect(parent.widgets.at(-1)).toEqual([
-    expect.stringMatching(/^1 agent • /),
+    expect.stringMatching(/^1 agent {3}/),
     "",
   ]);
 
@@ -190,7 +190,7 @@ test("subagents and shells share one bar: a shell under running subagents adds a
   const run = parent.session.prompt("go");
   await held.entered;
   await bashEnded;
-  expect(parent.widgets.at(-1)?.[0]).toMatch(/^1 agent • {3}1 shell • /);
+  expect(parent.widgets.at(-1)?.[0]).toMatch(/^1 agent {3}1 shell {3}/);
   expect(parent.widgetSets).toEqual([BAR]);
 
   await parent.session.prompt("/shells stop all");
@@ -688,7 +688,7 @@ test("after the bar stopped drawing, /subagents still lists", async () => {
 });
 
 test("after the bar stopped drawing, a slot still names its row, including rows that arrive later", () => {
-  const bar = createBar();
+  const bar = createBar(() => false);
   let live: BarRow[] = [];
   let changed = () => {};
   bar.attach({
@@ -827,7 +827,7 @@ function standalone(terminalRows = 40) {
   onTestFinished(() => {
     vi.unstubAllEnvs();
   });
-  const bar = createBar();
+  const bar = createBar(() => false);
   const host = widgetHost();
   const sources = {
     agents: {

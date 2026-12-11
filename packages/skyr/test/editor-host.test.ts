@@ -31,7 +31,7 @@ const ownFrames = loaderIndicator(testPaint()).frames ?? [];
 const newHost = () =>
   createEditorHost({
     working: fakeWorking(),
-    bar: createBar(),
+    bar: createBar(() => false),
     mode: "color",
     ownFrames: () => ownFrames,
   });

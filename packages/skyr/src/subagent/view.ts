@@ -142,6 +142,7 @@ export function headRecord(runs: readonly RunSnapshot[]): RecordSpec {
     mark: marks.size === 1 && only ? only : "mixed",
     subject: [plural(runs.length, "lane")],
     subjectKind: "text",
+    count: runs.length,
     facts: [
       ...(agents.length > 0
         ? [fact(sanitize(agents.join(", ")), "extra")]

@@ -29,6 +29,7 @@ import {
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
+import type { Steps } from "../ui/steps.js";
 import { sanitize } from "../ui/text.js";
 import { Moved, movingOperations } from "./exec.js";
 import { identify } from "./job.js";
@@ -172,8 +173,9 @@ export function registerShells(
   piModule: PiModule,
   self: string | undefined,
   bar: BarHandle,
+  steps: Steps,
 ): void {
-  wireShells(pi, piModule, self, bar);
+  wireShells(pi, piModule, self, bar, steps);
 }
 
 /**
@@ -185,6 +187,7 @@ export function wireShells(
   piModule: PiModule,
   self: string | undefined,
   bar: BarHandle,
+  steps: Steps,
   deps: ShellsDeps = {},
 ): void {
   const limitMs = deps.limitMs ?? DEFAULT_LIMIT_MS;
@@ -429,7 +432,7 @@ export function wireShells(
         const { text, job } = await own.stopJob(params.id);
         return { content: [{ type: "text", text }], details: job };
       },
-      ...toolRenderers<Static<typeof StopParams>>(stopRow),
+      ...toolRenderers<Static<typeof StopParams>>(stopRow, undefined, steps),
     });
     activateBashStop();
     await own.start();

@@ -7,8 +7,9 @@
  * settled one: in an HTML export, which draws the call before any result exists, or when
  * `renderCall` threw and Pi drew its own text.
  *
- * An HTML export draws `renderCall` with `isPartial: true` and nothing in its context tells
- * that from a live call, so every finished skyr row there has its running head above it.
+ * An HTML export draws `renderCall` with `isPartial: true` before any result, so every finished
+ * skyr row there has its running head above it. Only its no-op `invalidate` tells it from a live
+ * call (`isExport`), which keeps an exported row out of the live blocks.
  *
  * Nothing here ticks. A running row is static, because a line that changes above the viewport
  * makes Pi's regular renderer clear the terminal's scrollback; it changes only when a tool that
@@ -21,6 +22,7 @@ import {
   type MarkdownTheme,
   stripTerminalSequences,
 } from "@earendil-works/pi-tui";
+import { drawBlockHead } from "./block.js";
 import { glyphsOf, tierOf } from "./caps.js";
 import { fitToWidth } from "./fit.js";
 import { formatDuration, plural } from "./format.js";
@@ -32,6 +34,7 @@ import {
   type RecordSpec,
   railRoom,
 } from "./record.js";
+import type { Member, Steps } from "./steps.js";
 import { describeCause, sanitize, sanitizeBlock } from "./text.js";
 
 export interface Row {
@@ -43,8 +46,9 @@ export interface Row {
    * `collapsed` show (the last, with `tail`), with a muted note of how many are hidden; expanded
    * shows up to `RAIL_CAP`, with the same note for the rest. With `markdown` ink the lines are
    * markdown source, drawn with Pi's markdown colours in the colour tier and as plain text in the
-   * others; the count is of the lines it comes to at the width. With `styled` ink the lines carry
-   * their own colour, so the caller has sanitized them, and they are only cut.
+   * others; the count is of the lines it comes to at the width. With `styled` and `diff` ink the
+   * lines carry their own colour, so the caller has sanitized them, and they are only cut; `diff`
+   * also lays an added or removed line on its background.
    */
   readonly rail?: {
     readonly lines: readonly string[];
@@ -53,7 +57,8 @@ export interface Row {
     readonly tail?: true;
     /** Drawn after the rest whatever the cap or the collapse, for what must stay in reach: a log path. */
     readonly foot?: readonly string[];
-    readonly ink: "muted" | "text" | "markdown" | "styled";
+    /** `diff` is coloured diff lines, drawn on the background of what each line does. */
+    readonly ink: "muted" | "text" | "markdown" | "styled" | "diff";
   };
 }
 
@@ -175,7 +180,9 @@ function linesOf(
   if (!rail) return out;
   // A styled line carries its own escapes, so only the caller can have made it safe
   const source =
-    rail.ink === "styled" ? rail.lines : rail.lines.map(sanitizeBlock);
+    rail.ink === "styled" || rail.ink === "diff"
+      ? rail.lines
+      : rail.lines.map(sanitizeBlock);
   const wantsMarkdown = rail.ink === "markdown";
   // Markdown draws 24-bit colour, hyperlinks and Unicode rules, which NO_COLOR and TERM=dumb forbid
   const markdown = wantsMarkdown && paint.mode === "color";
@@ -209,6 +216,10 @@ function linesOf(
   return out;
 }
 
+/** The one line a row that threw draws in its place, naming the cause; the caller cuts it to width. */
+const failedToDraw = (cause: unknown): string =>
+  `${glyphsOf(tierOf(process.env)).mark.failed} row failed to draw: ${sanitize(describeCause(cause))}`;
+
 /**
  * A component that draws at paint time, outside any handler Pi guards: a throw while drawing
  * becomes one line naming the cause, and every line is cut to the width.
@@ -221,9 +232,7 @@ function drawn(render: (width: number) => string[]): Component {
       try {
         return render(width).map((line) => fitToWidth(line, width, ""));
       } catch (cause) {
-        const mark = glyphsOf(tierOf(process.env)).mark.failed;
-        const why = sanitize(describeCause(cause));
-        return [fitToWidth(`${mark} row failed to draw: ${why}`, width, "")];
+        return [fitToWidth(failedToDraw(cause), width, "")];
       }
     },
   };
@@ -231,6 +240,67 @@ function drawn(render: (width: number) => string[]): Component {
 
 const argsOf = <Args>(args: unknown): Partial<Args> =>
   typeof args === "object" && args !== null ? args : {};
+
+/** How far a block's records sit in from its head line. */
+const BLOCK_INDENT = 2;
+
+/**
+ * The terminal rows a block may take: half of them, since Pi draws its editor, a draft, queued
+ * messages, widgets and its footer below the transcript, and a head line that changes above the
+ * viewport makes Pi clear the scrollback.
+ */
+const blockBudget = (rows: number | undefined): number =>
+  Math.max(4, Math.floor((rows ?? 24) / 2));
+
+/**
+ * Pi's HTML export hands renderers a context whose `invalidate` does nothing; a live row's asks
+ * Pi to redraw. The export draws outside any frame, so a claim it made would hide a live row.
+ */
+const isExport = (context: Context): boolean =>
+  String(context.invalidate).replace(/\s/g, "") === "()=>{}";
+
+/** A member's lines, or one failure line naming the cause: one row that throws costs only itself. */
+function guarded(member: Member, width: number): string[] {
+  try {
+    return member.draw(width);
+  } catch (cause) {
+    return [failedToDraw(cause)];
+  }
+}
+
+/**
+ * A block: its head line, then the lead's record and the rows after it, indented under it, as
+ * many as fit the budget. A row the host drew keeps its own result row below it, so it is never
+ * drawn inside a block: a lead the host drew draws alone, and one after the lead ends the block.
+ */
+function blockLines(
+  theme: Theme,
+  lead: Member,
+  after: readonly { member: Member; claim(): void }[],
+  width: number,
+  pad: number,
+): string[] {
+  const inner = Math.max(0, width - BLOCK_INDENT);
+  const first = guarded(lead, inner);
+  if (lead.hosted()) return guarded(lead, width);
+  const budget = blockBudget(process.stdout.rows);
+  const body = [first];
+  const heads = [lead.head()];
+  let used = 1 + first.length;
+  for (const { member, claim } of after) {
+    const lines = guarded(member, inner);
+    if (member.hosted() || used + lines.length > budget) break;
+    claim();
+    body.push(lines);
+    heads.push(member.head());
+    used += lines.length;
+  }
+  const indent = " ".repeat(BLOCK_INDENT);
+  return [
+    drawBlockHead(paintOf(theme), heads, width, pad),
+    ...body.flat().map((line) => indent + line),
+  ];
+}
 
 /** The renderers `toolRenderers` makes: a self-framed ledger row. */
 export interface LedgerRenderers {
@@ -267,29 +337,41 @@ const hostLines = (component: Component, width: number, pad: number) =>
  * skyr's own, which the host's renderers would throw on. The host's `renderResult` is called
  * only for a final result, because a partial one may start timers the host cleans up only when
  * the result is final.
+ *
+ * With `steps`, the row joins its block of tool calls: the block's first row draws a head line and
+ * every member's record under it, and the rest draw nothing, so the block has no blank rows inside.
  */
 export function toolRenderers<Args>(
   view: (v: ToolView<Args>) => Row,
+  host?: undefined,
+  steps?: Steps,
 ): LedgerRenderers;
 export function toolRenderers<Args>(
   view: (v: ToolView<Args>) => Row | undefined,
   host: ToolRenderers,
+  steps?: Steps,
 ): LedgerRenderers;
 export function toolRenderers<Args>(
   view: (v: ToolView<Args>) => Row | undefined,
   host?: ToolRenderers,
+  steps?: Steps,
 ): LedgerRenderers {
-  /** The record's lines, or undefined where the host should draw: a shape `view` does not know, or a throw with a host. */
+  /** The record and its lines, or undefined where the host should draw: a shape `view` does not know, or a throw with a host. */
   const record = (
     input: ToolView<Args>,
     theme: Theme,
     memo: Memo,
     width: number,
     pad: number,
-  ): string[] | undefined => {
+  ): { row: Row; lines: string[] } | undefined => {
     try {
       const row = view(input);
-      return row && linesOf(theme, memo, row, input.expanded, width, pad);
+      return (
+        row && {
+          row,
+          lines: linesOf(theme, memo, row, input.expanded, width, pad),
+        }
+      );
     } catch (cause) {
       if (!host) throw cause;
       // The host's own row is the answer; the cause has no surface to be shown on
@@ -304,10 +386,12 @@ export function toolRenderers<Args>(
       const { expanded, outputPad } = context;
       const memo: Memo = {};
       let hosted: Component | undefined;
-      return drawn((width) => {
+      let head: RecordSpec | undefined;
+      let wasHosted = false;
+      const alone = (width: number): string[] => {
         // Without a host a failure line is this component's whole answer, so the result adds none
         state.drew = state.settled !== undefined;
-        const lines = record(
+        const out = record(
           {
             args: argsOf<Args>(args),
             settled: state.settled,
@@ -321,7 +405,9 @@ export function toolRenderers<Args>(
           width,
           outputPad,
         );
-        if (lines) return lines;
+        head = out?.row.head;
+        wasHosted = out === undefined;
+        if (out) return out.lines;
         state.drew = false;
         const scratch = scratchOf(state);
         hosted ??= scratch.call = host?.renderCall?.(args, theme, {
@@ -329,6 +415,26 @@ export function toolRenderers<Args>(
           lastComponent: scratch.call,
         });
         return hosted ? hostLines(hosted, width, outputPad) : [];
+      };
+      const { toolCallId } = context;
+      const member: Member = {
+        draw: alone,
+        head: () => head,
+        hosted: () => wasHosted,
+      };
+      // An export draws each call once, outside any frame, so its rows never take part in blocks
+      const live = steps && !isExport(context) ? steps : undefined;
+      live?.renew(toolCallId, member);
+      return drawn((width) => {
+        const block = live?.paint(toolCallId, member);
+        if (block === undefined) return alone(width);
+        // A lead drew this row, result and all, so neither of its components draws again
+        if (block === "claimed") {
+          state.drew = true;
+          return [];
+        }
+        if (block.joined) context.invalidate();
+        return blockLines(theme, member, block.after, width, outputPad);
       });
     },
     renderResult(
@@ -363,7 +469,7 @@ export function toolRenderers<Args>(
           memo,
           width,
           context.outputPad,
-        );
+        )?.lines;
         if (lines) return lines;
         const scratch = scratchOf(state);
         // Pi's own object, typed by what a ledger row reads of it

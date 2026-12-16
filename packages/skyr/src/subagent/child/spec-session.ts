@@ -123,6 +123,8 @@ export async function runChildSession(
 
   let usage = emptyUsage();
   let reportError: unknown;
+  let extensionError: string | undefined;
+  let bound = false;
   const stop = () => void session.abort();
   // Pi calls listeners unguarded inside its dispatch; a throw there would break the child.
   const report = (event: ChildEvent) => {
@@ -149,7 +151,13 @@ export async function runChildSession(
   o.signal.addEventListener("abort", stop, { once: true });
   try {
     o.signal.throwIfAborted();
-    if (named.length > 0) await startExtensions(session);
+    if (named.length > 0) {
+      bound = true;
+      await startExtensions(session, o.signal, (why) => {
+        extensionError ??= why;
+        stop();
+      });
+    }
     try {
       await session.prompt(spec.task);
     } catch (error: unknown) {
@@ -176,6 +184,12 @@ export async function runChildSession(
         status: "failed",
         error: `progress reporting failed: ${reportError instanceof Error ? reportError.message : String(reportError)}`,
       };
+    if (extensionError !== undefined)
+      return {
+        ...result,
+        status: "failed",
+        error: `an extension every subagent must run with stopped working: ${extensionError}`,
+      };
     // Provider failures resolve `prompt()`; only the final assistant message says so. An
     // abort between tool calls can end the run without one, so the signal is checked first.
     const stopped = last?.stopReason;
@@ -192,7 +206,7 @@ export async function runChildSession(
   } finally {
     o.signal.removeEventListener("abort", stop);
     unsubscribe();
-    if (named.length > 0) await stopExtensions(session);
+    if (bound) await stopExtensions(session);
     session.dispose();
   }
 }

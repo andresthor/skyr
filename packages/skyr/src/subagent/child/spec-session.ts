@@ -7,6 +7,12 @@ import type {
   ModelRegistry,
 } from "@earendil-works/pi-coding-agent";
 import { loadPi } from "../../pi.js";
+import {
+  assertLoaded,
+  childExtensions,
+  startExtensions,
+  stopExtensions,
+} from "./extensions.js";
 import { addUsage, zeroUsage } from "./protocol.js";
 import type {
   AssistantMessage,
@@ -26,7 +32,7 @@ export type Providers = Pick<
 export interface ChildRun {
   /** Absent: the child resolves model/auth from the agent dir's auth.json + models.json alone. */
   providers?: Providers;
-  /** The child's only extension: Pi's tools plus skyr's own, never the user's. */
+  /** Pi's tools plus skyr's own: the child's only extension beside those `childExtensions` names. */
   registerTools: ExtensionFactory;
   signal: AbortSignal;
   onEvent: (event: ChildEvent) => void;
@@ -52,6 +58,7 @@ export async function runChildSession(
   spec: ChildSpec,
   o: ChildRun,
 ): Promise<ChildResult> {
+  const named = childExtensions(process.env);
   const pi = await loadPi();
   const agentDir = pi.getAgentDir();
 
@@ -83,6 +90,7 @@ export async function runChildSession(
     agentDir,
     settingsManager,
     noExtensions: true,
+    additionalExtensionPaths: named,
     noSkills: true,
     noPromptTemplates: true,
     noThemes: true,
@@ -92,6 +100,7 @@ export async function runChildSession(
       spec.systemPrompt ? [...base, spec.systemPrompt] : base,
   });
   await resourceLoader.reload();
+  assertLoaded(resourceLoader, named);
   const sessionManager = !spec.session
     ? pi.SessionManager.inMemory(spec.cwd, { id: spec.id })
     : "resume" in spec.session
@@ -140,6 +149,7 @@ export async function runChildSession(
   o.signal.addEventListener("abort", stop, { once: true });
   try {
     o.signal.throwIfAborted();
+    if (named.length > 0) await startExtensions(session);
     try {
       await session.prompt(spec.task);
     } catch (error: unknown) {
@@ -182,6 +192,7 @@ export async function runChildSession(
   } finally {
     o.signal.removeEventListener("abort", stop);
     unsubscribe();
+    if (named.length > 0) await stopExtensions(session);
     session.dispose();
   }
 }

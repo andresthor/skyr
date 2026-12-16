@@ -107,8 +107,8 @@ SKYR_CHILD_EXTENSIONS=/path/to/guard.ts pi
 
 Without the variable nothing changes. When a named extension can't be loaded or fails while it
 starts, the subagent does not start and the model is told why; when a handler of it fails later,
-the run ends as failed, except that a failing `tool_call` handler blocks just its call, and a failure
-after the answer is ignored. Such an extension runs without a UI. It can't add tools an agent's `tools`
+the run ends as failed, whenever that is, though a failing `tool_call` handler blocks just its
+call. Such an extension runs without a UI. It can't add tools an agent's `tools`
 may name, but a tool it registers under a known name, such as `read`, replaces that one. Subagents
 that run in-process share the extension's module with each other and with the parent, so it must keep
 its state inside its factory function: one that clears a module variable in `session_shutdown`

@@ -7,8 +7,6 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 const VARIABLE = "SKYR_CHILD_EXTENSIONS";
-/** Events that come once the answer is there: a failure in one leaves nothing unchecked. */
-const AFTER_RUN = new Set(["agent_end", "agent_settled"]);
 /** What an extension gets to clean up before its session is disposed regardless. */
 const STOP_MS = 2_000;
 
@@ -58,7 +56,8 @@ export function assertLoaded(loader: ResourceLoader, paths: string[]): void {
 
 /**
  * Starts the extensions as a Pi run would. Throws when one fails at it, as it may then do nothing,
- * or when `signal` aborts first. A later failure goes to `onFailure`: Pi itself only reports it.
+ * or when `signal` aborts first. A later failure goes to `onFailure`, one in `agent_end` too, as
+ * Pi may start the agent again after it; Pi itself only reports them.
  */
 export async function startExtensions(
   session: AgentSession,
@@ -68,10 +67,10 @@ export async function startExtensions(
   let failure: string | undefined;
   let started = false;
   const start = session.bindExtensions({
-    onError: ({ extensionPath, event, error }) => {
+    onError: ({ extensionPath, error }) => {
       const why = `${extensionPath} failed: ${error}`;
-      if (!started) failure ??= why;
-      else if (!AFTER_RUN.has(event)) onFailure(why);
+      if (started) onFailure(why);
+      else failure ??= why;
     },
   });
   await untilAborted(start, signal);

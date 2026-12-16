@@ -237,7 +237,10 @@ export default (pi) => { ${body} };
   );
   named(path);
   const faux = fauxProvider();
-  faux.setResponses([() => fauxAssistantMessage("the answer")]);
+  faux.setResponses([
+    () => fauxAssistantMessage("the answer"),
+    () => fauxAssistantMessage("one more"),
+  ]);
   const stop = new AbortController();
   return {
     result: runChildSession(SPEC, {
@@ -322,12 +325,18 @@ test("a handler that gives up because of a stop is no failed extension", async (
   });
 });
 
-test("a handler that fails once the run is over does not cost the answer", async () => {
+test("a handler that fails in agent_end fails the run, and one it queued after it never starts", async () => {
   const child = childUnder(
-    'pi.on("agent_end", () => { throw new Error("a"); }); pi.on("agent_settled", () => { throw new Error("b"); });',
+    `let ended = false;
+    pi.on("agent_end", () => {
+      if (ended) return;
+      ended = true;
+      pi.sendUserMessage("go on", { deliverAs: "followUp" });
+      throw new Error("lost it");
+    });`,
   );
-  expect(await child.result).toMatchObject({
-    status: "done",
-    text: "the answer",
-  });
+  const result = await child.result;
+  expect(result.status).toBe("failed");
+  expect(result.error).toContain("lost it");
+  expect(child.asked()).toBe(1);
 });

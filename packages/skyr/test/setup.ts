@@ -15,6 +15,7 @@ process.env.PI_CODING_AGENT_DIR = mkdtempSync(
   join(tmpdir(), "skyr-test-agent-"),
 );
 process.env.PI_OFFLINE = "1";
+delete process.env.SKYR_CHILD_EXTENSIONS;
 for (const key of Object.keys(process.env)) {
   // a GIT_DIR inherited from a hook or `git rebase --exec` would point the tests' own git
   // repos at the repo running them

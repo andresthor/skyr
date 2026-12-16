@@ -93,4 +93,18 @@ child crossing sessions. Pi saves a turn's tool results only once its slowest ca
 hard kill before then loses answers that had already ended; their child session files stay on
 disk.
 
+### Extensions in subagents
+
+A subagent loads none of your extensions, so one that checks or blocks tool calls does not see
+what a subagent does. To load some in every subagent, name their files in `SKYR_CHILD_EXTENSIONS`:
+absolute paths, separated as in `PATH`.
+
+```sh
+SKYR_CHILD_EXTENSIONS=/path/to/guard.ts pi
+```
+
+Without the variable nothing changes. When a named extension can't be loaded, or fails in
+`session_start`, the subagent does not start and the model is told why. Such an extension runs
+without a UI, and its own tools are offered only to an agent whose `tools` names them.
+
 `packages/skyr/examples/agents/` has three to copy: `scout`, `reviewer` and `web-researcher`.

@@ -288,3 +288,46 @@ test("a handler that fails after the start fails the run and is named", async ()
   expect(result.status).toBe("failed");
   expect(result.error).toMatch(/stopped working: .*ext\.ts failed: lost it/);
 });
+
+test("a stop before the child's first request ends it there", async () => {
+  const child = childUnder(
+    'pi.on("input", async () => { mark(); await new Promise((r) => setTimeout(r, 1000)); });',
+  );
+  await child.marked();
+  child.stop.abort();
+  expect((await child.result).status).toBe("aborted");
+  expect(child.asked()).toBe(0);
+});
+
+test("an extension that fails before the child's first request leaves it unsent", async () => {
+  const child = childUnder(
+    'pi.on("input", () => { throw new Error("lost it"); });',
+  );
+  expect((await child.result).status).toBe("failed");
+  expect(child.asked()).toBe(0);
+});
+
+test("a handler that gives up because of a stop is no failed extension", async () => {
+  const child = childUnder(
+    `pi.on("message_end", (event, ctx) => event.message.role !== "user" ? undefined : new Promise((_, reject) => {
+      ctx.signal.addEventListener("abort", () => reject(new Error("gave up")));
+      mark();
+    }));`,
+  );
+  await child.marked();
+  child.stop.abort();
+  expect(await child.result).toMatchObject({
+    status: "aborted",
+    error: expect.not.stringContaining("gave up"),
+  });
+});
+
+test("a handler that fails once the run is over does not cost the answer", async () => {
+  const child = childUnder(
+    'pi.on("agent_end", () => { throw new Error("a"); }); pi.on("agent_settled", () => { throw new Error("b"); });',
+  );
+  expect(await child.result).toMatchObject({
+    status: "done",
+    text: "the answer",
+  });
+});

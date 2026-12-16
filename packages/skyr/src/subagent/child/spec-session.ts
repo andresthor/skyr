@@ -137,7 +137,13 @@ export async function runChildSession(
     }
   };
   const unsubscribe = session.subscribe((event) => {
-    if (event.type === "tool_execution_start")
+    // Until now there was no run for an earlier stop to abort
+    if (
+      event.type === "agent_start" &&
+      (o.signal.aborted || extensionError !== undefined)
+    )
+      stop();
+    else if (event.type === "tool_execution_start")
       report({ type: "tool", name: event.toolName });
     else if (
       event.type === "message_end" &&
@@ -154,6 +160,8 @@ export async function runChildSession(
     if (named.length > 0) {
       bound = true;
       await startExtensions(session, o.signal, (why) => {
+        // A handler may well fail because of the stop
+        if (o.signal.aborted) return;
         extensionError ??= why;
         stop();
       });

@@ -7,6 +7,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 const VARIABLE = "SKYR_CHILD_EXTENSIONS";
+/** Events that come once the answer is there: a failure in one leaves nothing unchecked. */
+const AFTER_RUN = new Set(["agent_end", "agent_settled"]);
 /** What an extension gets to clean up before its session is disposed regardless. */
 const STOP_MS = 2_000;
 
@@ -66,10 +68,10 @@ export async function startExtensions(
   let failure: string | undefined;
   let started = false;
   const start = session.bindExtensions({
-    onError: ({ extensionPath, error }) => {
+    onError: ({ extensionPath, event, error }) => {
       const why = `${extensionPath} failed: ${error}`;
-      if (started) onFailure(why);
-      else failure ??= why;
+      if (!started) failure ??= why;
+      else if (!AFTER_RUN.has(event)) onFailure(why);
     },
   });
   await untilAborted(start, signal);

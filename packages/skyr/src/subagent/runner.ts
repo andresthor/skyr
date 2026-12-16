@@ -28,7 +28,8 @@ export type Providers = Pick<
 /**
  * `providers` are copied into each child's own model runtime, since the parent's is private;
  * `--api-key` keys and virtual models do not carry over. `registerTools` is the child's own
- * extension: Pi's and the user's stay off unless `childExtensions` names them, skills and prompt templates always.
+ * extension: Pi's and the user's extensions stay off unless `childExtensions` names them, and so do
+ * skills and prompt templates that no named extension adds.
  */
 function inProcessRunner(
   providers: Providers,

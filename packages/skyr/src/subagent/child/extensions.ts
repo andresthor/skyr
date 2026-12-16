@@ -1,4 +1,5 @@
 /** Extra extensions for child sessions, such as one that checks each tool call. Off unless named. */
+import { realpathSync } from "node:fs";
 import { delimiter, isAbsolute, normalize } from "node:path";
 import type {
   AgentSession,
@@ -6,6 +7,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 
 const VARIABLE = "SKYR_CHILD_EXTENSIONS";
+/** What an extension gets to clean up before its session is disposed regardless. */
+const STOP_MS = 2_000;
 
 const refuse = (why: string): never => {
   throw new Error(
@@ -31,27 +34,79 @@ export function childExtensions(
     );
 }
 
+/** A path as the file it names, so a file and a link to it compare equal, as Pi loads them once. */
+const fileOf = (path: string): string => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
 /** Throws unless each of `paths` loaded: Pi reports a broken one and goes on without it. */
 export function assertLoaded(loader: ResourceLoader, paths: string[]): void {
   const { extensions, errors } = loader.getExtensions();
+  const loaded = new Set(extensions.map((e) => fileOf(e.resolvedPath)));
   for (const path of paths) {
-    if (extensions.some((e) => e.resolvedPath === path)) continue;
+    if (loaded.has(fileOf(path))) continue;
     const error = errors.find((e) => e.path === path)?.error;
     refuse(error ?? `${path} is not an extension file`);
   }
 }
 
-/** Starts the extensions as a Pi run would. Throws when one fails at it, as it may then do nothing. */
-export async function startExtensions(session: AgentSession): Promise<void> {
+/**
+ * Starts the extensions as a Pi run would. Throws when one fails at it, as it may then do nothing,
+ * or when `signal` aborts first. A later failure goes to `onFailure`: Pi itself only reports it.
+ */
+export async function startExtensions(
+  session: AgentSession,
+  signal: AbortSignal,
+  onFailure: (why: string) => void,
+): Promise<void> {
   let failure: string | undefined;
-  await session.bindExtensions({
+  let started = false;
+  const start = session.bindExtensions({
     onError: ({ extensionPath, error }) => {
-      failure ??= `${extensionPath} failed: ${error}`;
+      const why = `${extensionPath} failed: ${error}`;
+      if (started) onFailure(why);
+      else failure ??= why;
     },
   });
+  await untilAborted(start, signal);
+  started = true;
   if (failure !== undefined) refuse(failure);
 }
 
-/** Lets them clean up, which a disposed session alone never asks for. */
-export const stopExtensions = (session: AgentSession): Promise<unknown> =>
-  session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+/** Lets them clean up, which a disposed session alone never asks for, but not for long. */
+export async function stopExtensions(session: AgentSession): Promise<void> {
+  const stop = session.extensionRunner.emit({
+    type: "session_shutdown",
+    reason: "quit",
+  });
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    stop.catch(() => undefined),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, STOP_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
+
+/** `work`, or a rejection as soon as `signal` aborts: a handler that hangs must not hold a stop. */
+async function untilAborted(
+  work: Promise<void>,
+  signal: AbortSignal,
+): Promise<void> {
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+  signal.throwIfAborted();
+}

@@ -1,7 +1,7 @@
 /**
  * `subagent`: runs each task of a call in a fresh session, as a named agent from an agent file or
  * as an ad-hoc one, and returns the agents' final answers, at once or later as messages. A child
- * loads no extensions, so it never gets this tool itself.
+ * loads only the extensions `childExtensions` names, never skyr itself, so it has no such tool.
  */
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

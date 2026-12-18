@@ -12,6 +12,48 @@ names the sender and says it carries none of your authority. Only sessions runni
 take part: print and JSON runs, a host over RPC such as tengi, and subagents neither list nor
 receive anything.
 
+## Claude Code sessions
+
+Claude Code sessions on this machine take part through `skyr-peers`, an MCP server in this package
+that Claude Code starts for each session. Install it once, for every session on Claude Code's
+default profile (`~/.claude`):
+
+```bash
+claude mcp add -s user skyr-peers -- node /path/to/skyr/packages/skyr/bin/claude-peers.mjs
+```
+
+It runs this checkout's code, as Pi does, and needs Linux (`/proc`) and `XDG_RUNTIME_DIR`. Every
+Pi session already running needs one `/reload` to take part.
+
+**From Claude Code.** The model gets `pi_list`, which names the live Pi sessions with their
+folder, state and policy, and `pi_send`, which queues a message in one, by name or id. The Pi
+session's policy, `/peers` and the limits below apply to it as to any peer; the message names
+its sender as a Claude Code session. The server keeps its own limits, since it cannot see its
+user type: 20 messages per 10 minutes, the same text to the same session refused for 10 minutes,
+and a chain of 8 that carries on from the last Pi message for 10 minutes.
+
+**From Pi.** `list_peers` also lists the Claude Code sessions that run the server, marked
+`Claude Code`, with their folder and state (idle, busy, or running a shell command), and
+`send_peer` reaches one by its name or id. The message goes to the session's own inbox socket, the
+way one Claude Code session messages another, so Claude Code decides what happens to it by its own
+rules for a sender it cannot verify: a session in auto mode reads it at its next step, or starts
+a turn when idle; one that bypasses permissions holds it for its user; `crossSessionInbound` in
+its settings changes either. Claude Code cannot answer with its own `SendMessage`, so the message
+tells it to reply with `pi_send`.
+
+**Who takes part.** Only an interactive Claude Code session that runs the server, on the default
+profile: the server serves nothing to a `claude -p` run, an SDK session, or a session under another
+`CLAUDE_CONFIG_DIR`, and a session without it is neither listed nor written to. A Pi started
+under another Claude Code profile (`CLAUDE_CONFIG_DIR` set to anything but `~/.claude`, as a
+private agent's is) takes no part in peers at all. Each Pi profile tells the server where its
+sessions are, in `$XDG_RUNTIME_DIR/skyr-peers/roots/`; the server skips a profile inside the
+private agents' trees, `~/ogbon`, or a path the ogbon guard's machine-local list names.
+
+The line skyr writes to Claude Code's socket is not a documented format. After a Claude Code
+update, `pnpm --filter @andresthor/skyr probe:claude` starts a throwaway `claude --model haiku`,
+sends it one message and checks its transcript took it as a peer message; it fails, naming the
+Claude Code version, when it did not.
+
 ## What happens to a message that arrives
 
 By default a session **holds** every peer message. A notice names the sender, the status line

@@ -9,7 +9,8 @@
       "entry": [
         "src/subagent/child/main.ts!",
         "test/fixtures/proc/*.js",
-        "test/fixtures/tengi/*.ts"
+        "test/fixtures/tengi/*.ts",
+        "bin/*.mjs!"
       ],
       "project": ["src/**/*.ts!", "test/**/*.{ts,js}"]
     }

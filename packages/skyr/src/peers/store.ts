@@ -34,6 +34,7 @@ import {
 import { join } from "node:path";
 import { errnoOf } from "../errno.js";
 import { isRecord } from "../guards.js";
+import { identify } from "../shells/job.js";
 
 export type Inbound = "hold" | "accept" | "refuse";
 export const INBOUND: readonly Inbound[] = ["hold", "accept", "refuse"];
@@ -58,6 +59,8 @@ export interface Sender {
   sessionId: string;
   name: string;
   cwd: string;
+  /** A Claude Code session, through its `skyr-peers` server; a Pi session leaves it out. */
+  kind?: "claude";
 }
 
 export interface Frame {
@@ -84,6 +87,8 @@ export interface InboxFile {
 export const MAX_TEXT = 20_000;
 /** The longest chain of peer messages since a user last typed. */
 export const MAX_HOPS = 8;
+/** Past this many files a receiver is not taking its messages; sending more piles them up. */
+export const MAX_INBOX = 50;
 const MAX_NAME = 200;
 const MAX_CWD = 4_096;
 /** Room for `MAX_TEXT` characters of any script, JSON-escaped, and the rest of the frame. */
@@ -111,7 +116,7 @@ export const isSessionId = (id: unknown): id is string =>
  * Throws unless `dir` is a real directory this user owns that no one outside `writers` can write
  * to: `0o022` for group and others, `0o002` for others alone.
  */
-function checkOwnDir(dir: string, writers: 0o022 | 0o002): void {
+export function checkOwnDir(dir: string, writers: 0o022 | 0o002): void {
   const stat = lstatSync(dir);
   if (stat.isSymbolicLink() || !stat.isDirectory())
     throw new Error(`${dir} is not a plain directory`);
@@ -145,7 +150,7 @@ export function openRoot(agentDir: string): string {
 }
 
 /** Writes `text` to `path` whole or not at all, readable by this user only. */
-async function writeAtomic(path: string, text: string): Promise<void> {
+export async function writeAtomic(path: string, text: string): Promise<void> {
   const dir = join(path, "..");
   const tmp = join(dir, `.${randomBytes(6).toString("hex")}.tmp`);
   await writeFile(tmp, text, { mode: 0o600, flag: "wx" });
@@ -341,7 +346,8 @@ export async function readFrame(
     typeof from.name !== "string" ||
     from.name.length > MAX_NAME ||
     typeof from.cwd !== "string" ||
-    from.cwd.length > MAX_CWD
+    from.cwd.length > MAX_CWD ||
+    (from.kind !== undefined && from.kind !== "claude")
   )
     return "its sender is malformed";
   if (typeof sentAt !== "number" || !Number.isFinite(sentAt))
@@ -355,7 +361,12 @@ export async function readFrame(
   return {
     v: 1,
     id,
-    from: { sessionId: from.sessionId, name: from.name, cwd: from.cwd },
+    from: {
+      sessionId: from.sessionId,
+      name: from.name,
+      cwd: from.cwd,
+      ...(from.kind === "claude" ? { kind: "claude" as const } : {}),
+    },
     to,
     hops: hops as number,
     sentAt,
@@ -415,5 +426,28 @@ export async function reap(root: string, now: number): Promise<void> {
     if (left > 0 || existsSync(recordPath(root, sessionId))) continue;
     // Fails harmlessly when a sender wrote meanwhile
     await rmdir(dir).catch(() => {});
+  }
+}
+
+/**
+ * Whether the process a record names still runs, checked by its start time so a reused pid is
+ * not taken for it. A `ps` that fails to answer counts as alive: a slow machine must not delete
+ * a live session's record.
+ */
+export async function isLive(
+  record: PeerRecord,
+  self: string | undefined,
+): Promise<boolean> {
+  if (record.pid === process.pid) return record.token === self;
+  try {
+    process.kill(record.pid, 0);
+  } catch (error: unknown) {
+    // EPERM: alive, under another user
+    if (errnoOf(error) === "ESRCH") return false;
+  }
+  try {
+    return (await identify(record.pid))?.token === record.token;
+  } catch {
+    return true;
   }
 }

@@ -80,10 +80,15 @@ test.runIf(process.env.SKYR_PROBE_CLAUDE === "1")(
   async () => {
     // The suite's setup points XDG_RUNTIME_DIR at a scratch dir too; Claude Code's sockets are here
     const runtime = `/run/user/${userInfo().uid}`;
-    // `script` gives Claude Code the terminal an interactive session needs
+    // `script` gives Claude Code the terminal an interactive session needs; no MCP servers, so an
+    // installed skyr-peers never marks the probe for live Pi sessions to see
     const claude: ChildProcess = spawn(
       "script",
-      ["-qfc", `claude --model haiku -n ${NAME}`, "/dev/null"],
+      [
+        "-qfc",
+        `claude --model haiku --strict-mcp-config -n ${NAME}`,
+        "/dev/null",
+      ],
       {
         detached: true,
         stdio: ["pipe", "ignore", "ignore"],

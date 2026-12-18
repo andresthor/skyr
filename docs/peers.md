@@ -22,7 +22,7 @@ default profile (`~/.claude`):
 claude mcp add -s user skyr-peers -- node /path/to/skyr/packages/skyr/bin/claude-peers.mjs
 ```
 
-It runs this checkout's code, as Pi does, and needs Linux (`/proc`) and `XDG_RUNTIME_DIR`. Every
+It runs this checkout's code, as Pi does, and needs Linux (`/proc`), `XDG_RUNTIME_DIR` and Node 22.15 or later. Its type-stripped sources are kept under `$XDG_RUNTIME_DIR/skyr-peers/js`, gone at logout. Every
 Pi session already running needs one `/reload` to take part.
 
 **From Claude Code.** The model gets `pi_list`, which names the live Pi sessions with their
@@ -46,8 +46,8 @@ profile: the server serves nothing to a `claude -p` run, an SDK session, or a se
 `CLAUDE_CONFIG_DIR`, and a session without it is neither listed nor written to. A Pi started
 under another Claude Code profile (`CLAUDE_CONFIG_DIR` set to anything but `~/.claude`, as a
 private agent's is) takes no part in peers at all. Each Pi profile tells the server where its
-sessions are, in `$XDG_RUNTIME_DIR/skyr-peers/roots/`; the server skips a profile inside the
-private agents' trees, `~/ogbon`, or a path the ogbon guard's machine-local list names.
+sessions are, in `$XDG_RUNTIME_DIR/skyr-peers/roots/`; the server skips a profile inside a
+tree the machine's folder guard protects, such as a private agent's config or work dir.
 
 The line skyr writes to Claude Code's socket is not a documented format. After a Claude Code
 update, `pnpm --filter @andresthor/skyr probe:claude` starts a throwaway `claude --model haiku`,

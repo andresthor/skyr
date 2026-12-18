@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -32,6 +33,8 @@ import {
   type Frame,
   openRoot,
   postMessage,
+  readFrame,
+  scanInbox,
   writeRecord,
 } from "../src/peers/store.js";
 import { identify } from "../src/shells/job.js";
@@ -166,13 +169,32 @@ test("a process under another Claude Code profile is walled off, and the default
   expect(walledProfile()).toMatch(/another Claude Code profile/);
 });
 
-test("the hop count carried into a Claude Code session keeps the highest live one, and an old one lapses", async () => {
+test("the hop count carried into a Claude Code session is the latest Pi send's, so a chain the Pi user restarted starts again", async () => {
   const m = machine();
-  await carryHops(m.bridge, 42, 3, 1_000);
-  await carryHops(m.bridge, 42, 2, 2_000);
-  expect(carried(m, 42)).toBe(3);
-  await carryHops(m.bridge, 42, 2, 2_000 + 10 * 60 * 1000);
-  expect(carried(m, 42)).toBe(2);
+  await carryHops(m.bridge, 42, 7, 1_000);
+  await carryHops(m.bridge, 42, 1, 2_000);
+  expect(carried(m, 42)).toBe(1);
+});
+
+test("a frame from a sender of a kind this release does not know is delivered under its plain name", async () => {
+  machine();
+  const root = openRoot(tmp("agent"));
+  const frame = {
+    v: 1 as const,
+    id: randomUUID(),
+    from: { sessionId: "peer-1", name: "next", cwd: "/w", kind: "robot" },
+    to: "me-1",
+    hops: 1,
+    sentAt: Date.now(),
+    text: "hi",
+  };
+  await postMessage(root, frame as unknown as Frame);
+  const [file] = await scanInbox(root, "me-1");
+  expect(await readFrame(file!, "me-1")).toMatchObject({
+    from: { sessionId: "peer-1", name: "next", cwd: "/w" },
+    text: "hi",
+  });
+  expect(((await readFrame(file!, "me-1")) as Frame).from.kind).toBeUndefined();
 });
 
 test("the message to Claude Code is a header naming the reply tool, then the words between two nonce markers", () => {
@@ -466,7 +488,16 @@ test("the server serves nothing for a parent that is not an interactive session 
     );
     await s.close();
   }
-}, 30_000);
+});
+
+test("the server says at once that a non-interactive parent gets nothing, without waiting for a record", async () => {
+  const m = machine();
+  claudeRecord(m, { kind: "sdk-cli" });
+  const s = server();
+  const started = Date.now();
+  await s.call("initialize");
+  expect(Date.now() - started).toBeLessThan(3_000);
+});
 
 test("the server never lists or writes to a Pi root inside a protected tree", async () => {
   const m = machine();
@@ -481,6 +512,51 @@ test("the server never lists or writes to a Pi root inside a protected tree", as
     (await s.tool("pi_send", { to: "hidden", message: "hi" })).text,
   ).toMatch(/no Pi session is called "hidden"/);
   expect(queued(root, record.sessionId)).toEqual([]);
+});
+
+test("a root under an owned entry of the folder guard's machine-local list is skipped too", async () => {
+  const m = machine();
+  claudeRecord(m);
+  const work = join(m.home, ".local", "share", "agent", "work");
+  mkdirSync(work, { recursive: true, mode: 0o700 });
+  mkdirSync(join(m.home, ".config", "ogbon-guard"), { recursive: true });
+  writeFileSync(
+    join(m.home, ".config", "ogbon-guard", "protected"),
+    "# owned\n~/.local/share/agent/work  owner=~/.claude-private\n~\n",
+  );
+  await piRoot(m, { name: "hidden" }, join(work, "pi"));
+  await piRoot(m, { name: "open" });
+  const s = server();
+  await s.call("initialize");
+  const listed = (await s.tool("pi_list")).text;
+  expect(listed).not.toMatch(/hidden/);
+  expect(listed).toMatch(/"open"/);
+});
+
+test("two pi_send calls at once with the same text queue it once", async () => {
+  const m = machine();
+  claudeRecord(m);
+  const { root, record } = await piRoot(m);
+  const s = server();
+  await s.call("initialize");
+  const both = await Promise.all([
+    s.tool("pi_send", { to: "skyr-ab12", message: "twice" }),
+    s.tool("pi_send", { to: "skyr-ab12", message: "twice" }),
+  ]);
+  expect(both.map((r) => r.isError).sort()).toEqual([false, true]);
+  expect(queued(root, record.sessionId)).toHaveLength(1);
+});
+
+test("an unreadable Claude Code registry leaves Pi peers working and says why", async () => {
+  const m = machine();
+  chmodSync(m.sessions, 0o000);
+  onTestFinished(() => chmodSync(m.sessions, 0o700));
+  const { parent, results } = await piSession();
+  await parent.session.prompt("list");
+  expect(results[0]).toMatch(/You are /);
+  expect(results[0]).toMatch(
+    /Claude Code sessions cannot be reached from here: Claude Code's session list cannot be read/,
+  );
 });
 
 test("a Pi session names a Claude sender as a Claude Code session and can reply to it", async () => {

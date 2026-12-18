@@ -3,15 +3,19 @@
  * that hands a message to one. A session counts only while it runs skyr's `skyr-peers` server,
  * which marks it in the bridge; that is its opt-in, and gives it the tool to reply with.
  */
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { join } from "node:path";
 import { errnoOf } from "../errno.js";
-import { isRecord } from "../guards.js";
-import { oneLine, quoted } from "../ui/text.js";
-import { type Bridge, isMarked } from "./bridge.js";
+import { quoted } from "../ui/text.js";
+import {
+  type Bridge,
+  type ClaudeRecord,
+  isMarked,
+  readClaudeRecord,
+} from "./bridge.js";
 import { fence } from "./fence.js";
-import { isSessionId, type Sender, shortId } from "./store.js";
+import { type Sender, shortId } from "./store.js";
 
 /** The only version of Claude Code's peer socket this writes to. */
 const PEER_PROTOCOL = 1;
@@ -27,33 +31,18 @@ export interface ClaudePeer {
   socket: string;
 }
 
-/** A registry record that names an interactive session on peer protocol 1 with Claude Code's own socket for its pid, as a peer. */
-function asPeer(
-  value: unknown,
-  pid: number,
-  runtime: string,
-): ClaudePeer | undefined {
+/** A record of an interactive session on peer protocol 1 with Claude Code's own socket for its pid, as a peer. */
+function asPeer(record: ClaudeRecord, runtime: string): ClaudePeer | undefined {
+  // The socket must be the one Claude Code makes for this pid, whatever the record says
+  const socket = join(runtime, "cc-socks", `${record.pid}.sock`);
   if (
-    !isRecord(value) ||
-    value.pid !== pid ||
-    value.kind !== "interactive" ||
-    value.peerProtocol !== PEER_PROTOCOL ||
-    !isSessionId(value.sessionId) ||
-    typeof value.cwd !== "string"
+    record.kind !== "interactive" ||
+    record.peerProtocol !== PEER_PROTOCOL ||
+    record.messagingSocketPath !== socket
   )
     return undefined;
-  // The socket must be the one Claude Code makes for this pid, whatever the record says
-  const socket = join(runtime, "cc-socks", `${pid}.sock`);
-  if (value.messagingSocketPath !== socket) return undefined;
-  const named = typeof value.name === "string" ? oneLine(value.name, 60) : "";
-  return {
-    pid,
-    sessionId: value.sessionId,
-    name: named || `claude-${value.sessionId.slice(-4)}`,
-    cwd: value.cwd,
-    status: typeof value.status === "string" ? value.status : "unknown",
-    socket,
-  };
+  const { pid, sessionId, name, cwd, status } = record;
+  return { pid, sessionId, name, cwd, status, socket };
 }
 
 /**
@@ -79,14 +68,8 @@ export async function liveClaudePeers(
     if (!match) continue;
     const pid = Number(match[1]);
     if (!isMarked(bridge, pid)) continue;
-    let value: unknown;
-    try {
-      value = JSON.parse(await readFile(join(sessionsDir, file), "utf8"));
-    } catch {
-      // gone or half-written since the listing; it shows at the next one
-      continue;
-    }
-    const peer = asPeer(value, pid, bridge.runtime);
+    const record = await readClaudeRecord(sessionsDir, pid);
+    const peer = record && asPeer(record, bridge.runtime);
     if (peer) peers.push(peer);
   }
   return peers;

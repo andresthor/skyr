@@ -14,6 +14,9 @@ process.env.HOME = mkdtempSync(join(tmpdir(), "skyr-test-home-"));
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(
   join(tmpdir(), "skyr-test-agent-"),
 );
+// Claude Code's sockets and skyr's bridge to it live here; the real one reaches live sessions
+process.env.XDG_RUNTIME_DIR = mkdtempSync(join(tmpdir(), "skyr-test-runtime-"));
+delete process.env.CLAUDE_CONFIG_DIR;
 process.env.PI_OFFLINE = "1";
 delete process.env.SKYR_CHILD_EXTENSIONS;
 for (const key of Object.keys(process.env)) {

@@ -44,7 +44,7 @@ import {
   shortId,
   writeRecord,
 } from "./store.js";
-import { vakaMarks } from "./vaka.js";
+import { followVaka } from "./vaka.js";
 
 const MESSAGE_TYPE = "skyr-peer";
 /** The session entry that records this session's inbound policy; newest on the branch wins. */
@@ -59,8 +59,6 @@ const MAX_INBOX = 50;
 const REVIEW_CHARS = 1_500;
 const REVIEW_LINES = 30;
 const DECISIONS = ["Deliver", "Drop", "Keep held"];
-/** The bus channel on which vaka names a message its user sent, so it counts as typed here. */
-const VAKA_USER_MESSAGE = "vaka:user-message";
 
 const off = (tool: string) =>
   new Error(
@@ -451,15 +449,12 @@ export function registerPeers(
     },
   });
 
-  const fromVaka = vakaMarks();
+  // A message vaka's page sent counts as typed by the person
+  let fromVaka: ReturnType<typeof followVaka> | undefined;
 
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.mode !== "tui") return;
-    // Synchronous, so the mark is noted before vaka's next line hands its message to Pi
-    pi.events.on(VAKA_USER_MESSAGE, (data) => {
-      if (isRecord(data) && typeof data.text === "string")
-        fromVaka.note(data.text);
-    });
+    fromVaka ??= followVaka(pi.events);
     if (!self) {
       ctx.ui.notify(
         "skyr: peer messaging is off because ps cannot identify this Pi process",
@@ -575,7 +570,7 @@ export function registerPeers(
   pi.on("input", async (event) => {
     const typed =
       event.source === "interactive" ||
-      (event.source === "extension" && fromVaka.take(event.text));
+      (event.source === "extension" && fromVaka?.take(event.text) === true);
     if (typed) await active?.inbox.userTyped();
   });
 }

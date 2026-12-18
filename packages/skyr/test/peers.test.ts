@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import {
   defineTool,
+  type ExtensionAPI,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -473,6 +474,42 @@ test("a send that would be the ninth in a chain is refused to the model, and the
 
   await parent.session.prompt("reply please");
   expect(results.at(-1)).toMatch(/Queued in "planner"'s inbox/);
+});
+
+test("a message vaka names as its user's starts the chain over as a typed prompt does; any other extension's does not", async () => {
+  for (const [marked, want] of [
+    [false, /message 9 in a chain of peer messages.*limit is 8/],
+    [true, /Queued in "planner"'s inbox/],
+  ] as const) {
+    let sender: ExtensionAPI | undefined;
+    const settled = settles();
+    const { parent, peer, results } = await replier([
+      settled.factory,
+      (pi) => {
+        sender = pi;
+      },
+    ]);
+    const run = settled.next();
+    await post(parent, "reply please", {
+      hops: 8,
+      from: {
+        sessionId: peer.sessionId,
+        name: "planner",
+        cwd: "/work/planner",
+      },
+    });
+    await parent.session.prompt("tick");
+    await run;
+    await parent.session.waitForIdle();
+
+    const again = settled.next();
+    if (marked)
+      sender?.events.emit("vaka:user-message", { text: "reply please" });
+    sender?.sendUserMessage("reply please", { deliverAs: "steer" });
+    await again;
+    await parent.session.waitForIdle();
+    expect(results.at(-1), marked ? "marked" : "unmarked").toMatch(want);
+  }
 });
 
 test("the 21st send since the user last typed is refused to the model", async () => {

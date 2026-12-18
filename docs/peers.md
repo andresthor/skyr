@@ -42,7 +42,8 @@ deliver from `/peers` meanwhile too.
 
 Two agents can answer each other forever. These limits reset when you type a prompt, or send one
 to the session from [vaka](https://github.com/andresthor/vaka)'s page, which names each such
-message on Pi's event bus (`vaka:user-message`) just before it hands it to Pi. A message another
+message on Pi's event bus (`vaka:user-message`) just before it hands it to Pi; that needs vaka's
+extension from andresthor/vaka#106 on, installed in the Pi profile, and a mark lasts 5 s. A message another
 extension sends resets nothing unless it names it on that channel too; the limits guard against
 agents answering each other, not against the extensions you load:
 

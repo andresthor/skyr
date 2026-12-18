@@ -21,7 +21,7 @@ import {
   procStart,
   readClaudeRecord,
   sendsFile,
-  unmark,
+  unmarkOwn,
   walledProfile,
 } from "./bridge.js";
 import {
@@ -42,6 +42,8 @@ import {
 /** The most messages one Claude Code session sends in `WINDOW_MS`; it cannot see its user type. */
 const MAX_SENDS = 20;
 const WINDOW_MS = 10 * 60 * 1000;
+/** This server among any others the same session starts, as its marker names it. */
+const SERVER = randomUUID();
 /** How long Claude Code may take to write its session record after starting this server. */
 const IDENTIFY_MS = 5_000;
 
@@ -286,9 +288,7 @@ async function serving(pid: number): Promise<Serving> {
     if (typeof self === "string") return { off: self };
     if (self) {
       try {
-        // A pid reused since a server was killed inherits none of its counts
-        unmark(bridge, pid);
-        await mark(bridge, pid, self.start);
+        await mark(bridge, pid, self.start, SERVER);
       } catch (error: unknown) {
         return {
           off: `it cannot mark this session (${error instanceof Error ? error.message : String(error)})`,
@@ -372,7 +372,7 @@ export function serve(): void {
   const pending = new Set<Promise<void>>();
   const stop = () => {
     void Promise.all([state, ...pending]).then(([s]) => {
-      if (!("off" in s)) unmark(s.bridge, s.pid);
+      if (!("off" in s)) unmarkOwn(s.bridge, s.pid, SERVER);
       process.exit(0);
     });
   };

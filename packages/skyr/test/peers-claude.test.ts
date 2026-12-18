@@ -559,6 +559,59 @@ test("an unreadable Claude Code registry leaves Pi peers working and says why", 
   );
 });
 
+test("a Claude Code name of wide graphemes still fits the sender of a peer frame", async () => {
+  const m = machine();
+  claudeRecord(m, { name: "\u{1F1EE}\u{1F1F8}".repeat(61) });
+  const { root, record } = await piRoot(m);
+  const s = server();
+  await s.call("initialize");
+  expect(
+    await s.tool("pi_send", { to: "skyr-ab12", message: "hi" }),
+  ).toMatchObject({ isError: false });
+  const [file] = await scanInbox(root, record.sessionId);
+  expect(await readFrame(file!, record.sessionId)).toMatchObject({
+    text: "hi",
+    from: { kind: "claude" },
+  });
+});
+
+test("a private config dir moved by PRIVATE_CLAUDE_DIR is walled as the default one is", async () => {
+  const m = machine();
+  claudeRecord(m);
+  const moved = join(m.home, "elsewhere", "claude-private");
+  mkdirSync(moved, { recursive: true, mode: 0o700 });
+  process.env.PRIVATE_CLAUDE_DIR = moved;
+  onTestFinished(() => {
+    delete process.env.PRIVATE_CLAUDE_DIR;
+  });
+  await piRoot(m, { name: "hidden" }, join(moved, "pi"));
+  const s = server();
+  await s.call("initialize");
+  expect((await s.tool("pi_list")).text).toMatch(/No Pi session is live/);
+});
+
+test("a server restarted in the same session keeps its counts, and the one it replaced leaves its marker", async () => {
+  const m = machine();
+  claudeRecord(m);
+  await piRoot(m);
+  const first = server();
+  await first.call("initialize");
+  await first.tool("pi_send", { to: "skyr-ab12", message: "once" });
+  const second = server();
+  await second.call("initialize");
+  await first.close();
+  expect(existsSync(join(claudeDir(m.bridge), `${process.pid}.json`))).toBe(
+    true,
+  );
+  expect(
+    (await second.tool("pi_send", { to: "skyr-ab12", message: "once" })).text,
+  ).toMatch(/a repeat is not sent again/);
+  await second.close();
+  expect(existsSync(join(claudeDir(m.bridge), `${process.pid}.json`))).toBe(
+    false,
+  );
+});
+
 test("a Pi session names a Claude sender as a Claude Code session and can reply to it", async () => {
   const m = machine();
   const claude = claudeRecord(m);

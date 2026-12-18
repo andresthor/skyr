@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { errnoOf } from "../errno.js";
 import { isRecord } from "../guards.js";
 import { clip, stripInvisible } from "../ui/plain-text.js";
@@ -45,6 +45,17 @@ export interface ClaudeRecord {
   status: string;
 }
 
+/**
+ * `name` cut to 60 graphemes, and to 60 code points when those are wide (flags, emoji
+ * sequences), so it stays inside the 200 code units a peer frame allows a sender's name.
+ */
+function shortName(name: string): string {
+  const clipped = clip(name, 60);
+  return clipped.length <= 120
+    ? clipped
+    : `${Array.from(clipped).slice(0, 59).join("")}…`;
+}
+
 /** Claude Code's record of process `pid` in `sessionsDir`, if it is there and names that pid with a usable id and folder. */
 export async function readClaudeRecord(
   sessionsDir: string,
@@ -68,7 +79,7 @@ export async function readClaudeRecord(
     return undefined;
   const named =
     typeof value.name === "string"
-      ? clip(stripInvisible(value.name.replace(/\s+/g, " ")).trim(), 60)
+      ? shortName(stripInvisible(value.name.replace(/\s+/g, " ")).trim())
       : "";
   return {
     pid,
@@ -155,20 +166,39 @@ export function isMarked(bridge: Bridge, pid: number): boolean {
   );
 }
 
-/** Marks Claude Code process `pid`, started at `start`, as running the server. */
+/**
+ * Marks Claude Code process `pid`, started at `start`, as served by server `server`. Counts kept
+ * for an earlier process with that pid are removed; those of this process stay, so a server
+ * restarted in the same session keeps its limits.
+ */
 export async function mark(
   bridge: Bridge,
   pid: number,
   start: string,
+  server: string,
 ): Promise<void> {
+  if (!isMarked(bridge, pid)) unmark(bridge, pid);
   await writeAtomic(
     claudeFile(bridge, pid, "json"),
-    JSON.stringify({ v: 1, pid, procStart: start }),
+    JSON.stringify({ v: 1, pid, procStart: start, server }),
   );
 }
 
-/** Removes every file the bridge keeps for Claude Code process `pid`. */
-export function unmark(bridge: Bridge, pid: number): void {
+/** Removes every file the bridge keeps for Claude Code process `pid`, if server `server` marked it last. */
+export function unmarkOwn(bridge: Bridge, pid: number, server: string): void {
+  try {
+    const value: unknown = JSON.parse(
+      readFileSync(claudeFile(bridge, pid, "json"), "utf8"),
+    );
+    // A server started after this one in the same session owns the files now
+    if (!isRecord(value) || value.server !== server) return;
+  } catch {
+    return;
+  }
+  unmark(bridge, pid);
+}
+
+function unmark(bridge: Bridge, pid: number): void {
   for (const ext of ["json", "hops", "sends"])
     rmSync(claudeFile(bridge, pid, ext), { force: true });
 }
@@ -226,7 +256,8 @@ export async function announceRoot(
 /** The trees no peer may read or write in: the private agents' and the user's own notes. */
 function protectedTrees(): string[] {
   const home = homedir();
-  const expand = (path: string) => path.replace(/^(~|\$HOME)(?=\/|$)/, home);
+  const expand = (path: string) =>
+    path.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home);
   // The defaults stay even when the env names other dirs, so the floor never shrinks
   const trees = [
     join(home, "ogbon"),
@@ -259,7 +290,10 @@ function protectedTrees(): string[] {
 
 const inside = (path: string, tree: string) => {
   const rel = relative(tree, path);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  return (
+    rel === "" ||
+    (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+  );
 };
 
 /**

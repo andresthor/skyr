@@ -44,9 +44,13 @@ registerHooks({
       source = readFileSync(kept, "utf8");
     } catch {
       source = stripTypeScriptTypes(readFileSync(path, "utf8"));
-      const tmp = `${kept}.${randomBytes(6).toString("hex")}.tmp`;
-      writeFileSync(tmp, source, { mode: 0o600 });
-      renameSync(tmp, kept);
+      try {
+        const tmp = `${kept}.${randomBytes(6).toString("hex")}.tmp`;
+        writeFileSync(tmp, source, { mode: 0o600 });
+        renameSync(tmp, kept);
+      } catch {
+        // a full or read-only runtime dir only costs the next server the stripping again
+      }
     }
     return { format: "module", source, shortCircuit: true };
   },

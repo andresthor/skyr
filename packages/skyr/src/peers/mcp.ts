@@ -8,9 +8,9 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { isRecord } from "../guards.js";
+import { quoted } from "../ui/plain-text.js";
 import {
   announcedRoots,
   type Bridge,
@@ -19,6 +19,7 @@ import {
   mark,
   openBridge,
   procStart,
+  readClaudeRecord,
   sendsFile,
   unmark,
   walledProfile,
@@ -26,11 +27,11 @@ import {
 import {
   type Frame,
   isLive,
-  isSessionId,
   livePeers,
   MAX_HOPS,
   MAX_INBOX,
   MAX_TEXT,
+  matchPeers,
   type PeerRecord,
   postMessage,
   scanInbox,
@@ -44,44 +45,34 @@ const WINDOW_MS = 10 * 60 * 1000;
 /** How long Claude Code may take to write its session record after starting this server. */
 const IDENTIFY_MS = 5_000;
 
-const q = (text: string) => JSON.stringify(text.slice(0, 200));
+const q = (text: string) => quoted(text, 200);
 
 interface Self {
   pid: number;
+  /** Its process start time, as its record and `/proc` both give it. */
+  start: string;
   sessionId: string;
   name: string;
   cwd: string;
 }
 
 /**
- * The Claude Code session this server works for: its direct parent's record, if that is an
- * interactive session whose start time matches. Read at every call, so a `/rename` follows.
+ * The Claude Code session process `pid` runs, if its record names that very process: undefined
+ * while there is none (it may not be written yet), and why not when it is not interactive. Read
+ * at every call, so a `/rename` follows.
  */
-async function parentSession(): Promise<Self | undefined> {
-  const pid = process.ppid;
-  let value: unknown;
-  try {
-    value = JSON.parse(
-      await readFile(join(claudeSessionsDir(), `${pid}.json`), "utf8"),
-    );
-  } catch {
-    return undefined;
-  }
+async function parentSession(pid: number): Promise<Self | string | undefined> {
+  const record = await readClaudeRecord(claudeSessionsDir(), pid);
   if (
-    !isRecord(value) ||
-    value.pid !== pid ||
-    value.kind !== "interactive" ||
-    typeof value.procStart !== "string" ||
-    value.procStart !== procStart(pid) ||
-    !isSessionId(value.sessionId) ||
-    typeof value.cwd !== "string"
+    !record ||
+    typeof record.procStart !== "string" ||
+    record.procStart !== procStart(pid)
   )
     return undefined;
-  const name =
-    typeof value.name === "string" && value.name.trim() !== ""
-      ? value.name.trim().slice(0, 60)
-      : `claude-${value.sessionId.slice(-4)}`;
-  return { pid, sessionId: value.sessionId, name, cwd: value.cwd };
+  if (record.kind !== "interactive")
+    return "it was started by a Claude Code run that is not interactive (a print run or an SDK session)";
+  const { sessionId, name, cwd } = record;
+  return { pid, start: record.procStart, sessionId, name, cwd };
 }
 
 interface Sent {
@@ -140,18 +131,16 @@ const policyWords = {
 const peerLine = ({ record: r }: PiPeer) =>
   `- ${q(r.name)} (id ${shortId(r.sessionId)}) in ${q(r.cwd)}: ${r.status}, ${policyWords[r.inbound]}`;
 
-/** The one Pi session `to` names: its name or id, whole or as shown, else a unique part of 4 or more characters of its id. */
+/** The one Pi session `to` names, by `matchPeers`'s rule. */
 function resolve(peers: PiPeer[], to: string): PiPeer {
-  const exact = peers.filter(
-    ({ record: r }) =>
-      r.name === to || r.sessionId === to || shortId(r.sessionId) === to,
-  );
-  const matches =
-    exact.length > 0
-      ? exact
-      : to.length >= 4
-        ? peers.filter(({ record: r }) => r.sessionId.includes(to))
-        : [];
+  const matches = matchPeers(
+    peers.map((peer) => ({
+      name: peer.record.name,
+      sessionId: peer.record.sessionId,
+      peer,
+    })),
+    to,
+  ).map((m) => m.peer);
   if (matches.length === 1) return matches[0] as PiPeer;
   if (matches.length > 1)
     throw new Error(
@@ -236,6 +225,14 @@ async function send(
   return `Queued in ${q(record.name)}'s inbox. ${outcome} You are not told when it is read. A reply, if any, arrives as a message from that Pi session; do not wait, poll or resend.`;
 }
 
+/** Sends one at a time: each reads and rewrites the session's send counts, which a parallel send would miss. */
+let sending: Promise<unknown> = Promise.resolve();
+function sendInTurn(...args: Parameters<typeof send>): Promise<string> {
+  const run = sending.then(() => send(...args));
+  sending = run.catch(() => undefined);
+  return run;
+}
+
 const TOOLS = [
   {
     name: "pi_list",
@@ -270,10 +267,10 @@ const TOOLS = [
   },
 ];
 
-/** What the server can do: serve, or say why it serves nothing. */
-type Serving = { bridge: Bridge; start: string } | { off: string };
+/** What the server can do: serve the Claude Code process `pid`, or say why it serves nothing. */
+type Serving = { bridge: Bridge; pid: number } | { off: string };
 
-async function serving(): Promise<Serving> {
+async function serving(pid: number): Promise<Serving> {
   const walled = walledProfile();
   if (walled)
     return { off: `this Claude Code session ${walled.replace(/^it /, "")}` };
@@ -285,11 +282,19 @@ async function serving(): Promise<Serving> {
   }
   const until = Date.now() + IDENTIFY_MS;
   for (;;) {
-    const self = await parentSession();
-    const start = procStart(process.ppid);
-    if (self && start) {
-      await mark(bridge, self.pid, start);
-      return { bridge, start };
+    const self = await parentSession(pid);
+    if (typeof self === "string") return { off: self };
+    if (self) {
+      try {
+        // A pid reused since a server was killed inherits none of its counts
+        unmark(bridge, pid);
+        await mark(bridge, pid, self.start);
+      } catch (error: unknown) {
+        return {
+          off: `it cannot mark this session (${error instanceof Error ? error.message : String(error)})`,
+        };
+      }
+      return { bridge, pid };
     }
     if (Date.now() > until)
       return {
@@ -337,8 +342,8 @@ async function handle(
     });
     if ("off" in s) return text(`skyr-peers is off: ${s.off}.`, true);
     try {
-      const self = await parentSession();
-      if (!self)
+      const self = await parentSession(s.pid);
+      if (typeof self !== "object")
         return text(
           "skyr-peers cannot tell which Claude Code session this is any more. Tell your user.",
           true,
@@ -347,7 +352,7 @@ async function handle(
       if (name === "pi_send") {
         if (typeof args.to !== "string" || typeof args.message !== "string")
           return text("pi_send needs `to` and `message` as text.", true);
-        return text(await send(s.bridge, self, args.to, args.message));
+        return text(await sendInTurn(s.bridge, self, args.to, args.message));
       }
       return text(`skyr-peers has no tool ${q(String(name))}.`, true);
     } catch (error: unknown) {
@@ -362,11 +367,12 @@ async function handle(
 
 /** Serves MCP on stdin and stdout until Claude Code closes stdin. */
 export function serve(): void {
-  const state = serving();
+  // Read once: once Claude Code exits, this process's parent is whoever adopted it
+  const state = serving(process.ppid);
   const pending = new Set<Promise<void>>();
   const stop = () => {
     void Promise.all([state, ...pending]).then(([s]) => {
-      if (!("off" in s)) unmark(s.bridge, process.ppid);
+      if (!("off" in s)) unmark(s.bridge, s.pid);
       process.exit(0);
     });
   };

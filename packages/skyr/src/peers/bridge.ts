@@ -22,13 +22,66 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { errnoOf } from "../errno.js";
 import { isRecord } from "../guards.js";
-import { checkOwnDir, writeAtomic } from "./store.js";
+import { clip, stripInvisible } from "../ui/plain-text.js";
+import { checkOwnDir, isSessionId, writeAtomic } from "./store.js";
 
 /** How long a hop count carried into a Claude Code session keeps counting. */
 const CARRY_MS = 10 * 60 * 1000;
 
 /** Fixed at the default profile: `CLAUDE_CONFIG_DIR` is ignored, so no environment can point skyr at a private one. */
 export const claudeSessionsDir = () => join(homedir(), ".claude", "sessions");
+
+/** The fields of Claude Code's session record both sides of the bridge read; the record's format is Claude Code's own and undocumented. */
+export interface ClaudeRecord {
+  pid: number;
+  sessionId: string;
+  cwd: string;
+  /** Its name with whitespace collapsed and invisible characters stripped, else `claude-` and the end of its id. */
+  name: string;
+  kind: unknown;
+  procStart: unknown;
+  peerProtocol: unknown;
+  messagingSocketPath: unknown;
+  status: string;
+}
+
+/** Claude Code's record of process `pid` in `sessionsDir`, if it is there and names that pid with a usable id and folder. */
+export async function readClaudeRecord(
+  sessionsDir: string,
+  pid: number,
+): Promise<ClaudeRecord | undefined> {
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      await readFile(join(sessionsDir, `${pid}.json`), "utf8"),
+    );
+  } catch {
+    // gone, or half-written: the next read sees it whole
+    return undefined;
+  }
+  if (
+    !isRecord(value) ||
+    value.pid !== pid ||
+    !isSessionId(value.sessionId) ||
+    typeof value.cwd !== "string"
+  )
+    return undefined;
+  const named =
+    typeof value.name === "string"
+      ? clip(stripInvisible(value.name.replace(/\s+/g, " ")).trim(), 60)
+      : "";
+  return {
+    pid,
+    sessionId: value.sessionId,
+    cwd: value.cwd,
+    name: named || `claude-${value.sessionId.slice(-4)}`,
+    kind: value.kind,
+    procStart: value.procStart,
+    peerProtocol: value.peerProtocol,
+    messagingSocketPath: value.messagingSocketPath,
+    status: typeof value.status === "string" ? value.status : "unknown",
+  };
+}
 
 const real = (path: string) => {
   try {
@@ -146,8 +199,8 @@ export async function carriedHops(
 }
 
 /**
- * Records that a Pi session sent hop `hops` to Claude Code process `pid`; a higher live count
- * stays. Two senders at once may both write, and then the later one's count stands.
+ * Records that a Pi session sent hop `hops` to Claude Code process `pid`. The latest send's count
+ * stands, so a chain its Pi user restarted by typing starts again on the Claude Code side too.
  */
 export async function carryHops(
   bridge: Bridge,
@@ -155,10 +208,9 @@ export async function carryHops(
   hops: number,
   now: number,
 ): Promise<void> {
-  const before = await carriedHops(bridge, pid, now);
   await writeAtomic(
     claudeFile(bridge, pid, "hops"),
-    JSON.stringify({ hops: Math.max(before, hops), at: now }),
+    JSON.stringify({ hops, at: now }),
   );
 }
 
@@ -174,12 +226,18 @@ export async function announceRoot(
 /** The trees no peer may read or write in: the private agents' and the user's own notes. */
 function protectedTrees(): string[] {
   const home = homedir();
+  const expand = (path: string) => path.replace(/^(~|\$HOME)(?=\/|$)/, home);
+  // The defaults stay even when the env names other dirs, so the floor never shrinks
   const trees = [
     join(home, "ogbon"),
     join(home, ".claude-private"),
     join(home, ".corti-bridge-private"),
+    ...[process.env.PRIVATE_CLAUDE_DIR, process.env.PRIVATE_STATE_DIR]
+      .filter((dir): dir is string => Boolean(dir))
+      .map(expand),
   ];
-  // The ogbon guard's machine-local list: one path per line, `#` lines skipped
+  // The ogbon guard's machine-local list: one path per line, `#` lines skipped, and an owned
+  // entry's `owner=<config dir>` after the path
   let local = "";
   try {
     local = readFileSync(
@@ -192,10 +250,11 @@ function protectedTrees(): string[] {
   for (const raw of local.split("\n")) {
     const line = raw.trim();
     if (line === "" || line.startsWith("#")) continue;
-    const path = line.replace(/^(~|\$HOME)(?=\/|$)/, home);
-    if (isAbsolute(path)) trees.push(path);
+    const path = expand(line.replace(/\s+owner=.*$/, ""));
+    // As the guard does, home and the dirs above it are skipped
+    if (isAbsolute(path) && !inside(real(home), real(path))) trees.push(path);
   }
-  return trees.map(real);
+  return trees.filter(isAbsolute).map(real);
 }
 
 const inside = (path: string, tree: string) => {
@@ -221,9 +280,10 @@ export async function announcedRoots(bridge: Bridge): Promise<string[]> {
     } catch {
       continue;
     }
+    // One root announced under two paths is one root
     const at = real(root);
     if (trees.some((tree) => inside(at, tree))) continue;
-    roots.add(root);
+    roots.add(at);
   }
   return [...roots];
 }

@@ -57,6 +57,7 @@ import {
   MAX_HOPS,
   MAX_INBOX,
   MAX_TEXT,
+  matchPeers,
   openRoot,
   type PeerRecord,
   postMessage,
@@ -201,15 +202,7 @@ const claudeTargets = (bridge: Bridge, peers: ClaudePeer[]): Target[] =>
  * of its session id of 4 characters or more.
  */
 function resolve(peers: readonly Target[], to: string): Target {
-  const exact = peers.filter(
-    (p) => p.name === to || p.sessionId === to || shortId(p.sessionId) === to,
-  );
-  const matches =
-    exact.length > 0
-      ? exact
-      : to.length >= 4
-        ? peers.filter((p) => p.sessionId.includes(to))
-        : [];
+  const matches = matchPeers(peers, to);
   if (matches.length === 1) return matches[0] as Target;
   if (matches.length > 1)
     throw new Error(
@@ -300,10 +293,15 @@ export function registerPeers(
     bridge: Bridge | string,
   ): Promise<Target[] | string> {
     if (typeof bridge === "string") return bridge;
-    return claudeTargets(
-      bridge,
-      await liveClaudePeers(claudeSessionsDir(), bridge),
-    );
+    try {
+      return claudeTargets(
+        bridge,
+        await liveClaudePeers(claudeSessionsDir(), bridge),
+      );
+    } catch (error: unknown) {
+      // Pi peers still work when Claude Code's registry cannot be read
+      return `Claude Code's session list cannot be read (${describeCause(error)})`;
+    }
   }
 
   pi.registerTool({
@@ -327,7 +325,7 @@ export function registerPeers(
       )
         .filter((p) => p.sessionId !== own.sessionId)
         .map(piTarget);
-      const claude = await onDisk("list_peers", () => claudePeers(bridge));
+      const claude = await claudePeers(bridge);
       const text = [
         `You are ${quoted(own.name, 60)} (session ${shortId(own.sessionId)}); this session ${policyWords[own.inbound]}.`,
         peers.length === 0
@@ -388,7 +386,7 @@ export function registerPeers(
       const peers = await onDisk("send_peer", () =>
         livePeers(root, (r) => isLive(r, self)),
       );
-      const claude = await onDisk("send_peer", () => claudePeers(bridge));
+      const claude = await claudePeers(bridge);
       const found = resolve(
         [
           ...peers.filter((p) => p.sessionId !== own.sessionId).map(piTarget),

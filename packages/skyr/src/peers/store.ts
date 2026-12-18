@@ -1,7 +1,8 @@
 /**
  * Peer messaging on disk: the registry of live sessions and one inbox per session. A message is a
  * file whose extension is its state, and a rename between states is the claim that lets exactly
- * one process act on it. Nothing here needs a Pi session.
+ * one process act on it. Nothing here needs Pi: the `skyr-peers` server loads this with plain Node,
+ * so it keeps to TypeScript that Node can strip and imports nothing from Pi.
  *
  * ```
  * <root>/sessions/<sessionId>.json        a live session's record
@@ -107,6 +108,22 @@ const INBOX_NAME =
  * together share their start; the end is random.
  */
 export const shortId = (sessionId: string) => sessionId.slice(-8);
+
+/**
+ * The peers `to` names: by name or session id, whole or as shown, else by a part of 4 or more
+ * characters of the session id. Pi's `send_peer` and the server's `pi_send` both resolve with it,
+ * so what one side shows the other can use.
+ */
+export function matchPeers<T extends { name: string; sessionId: string }>(
+  peers: readonly T[],
+  to: string,
+): T[] {
+  const exact = peers.filter(
+    (p) => p.name === to || p.sessionId === to || shortId(p.sessionId) === to,
+  );
+  if (exact.length > 0) return exact;
+  return to.length >= 4 ? peers.filter((p) => p.sessionId.includes(to)) : [];
+}
 
 /** A session id safe to use as one path segment. */
 export const isSessionId = (id: unknown): id is string =>
@@ -347,7 +364,7 @@ export async function readFrame(
     from.name.length > MAX_NAME ||
     typeof from.cwd !== "string" ||
     from.cwd.length > MAX_CWD ||
-    (from.kind !== undefined && from.kind !== "claude")
+    (from.kind !== undefined && typeof from.kind !== "string")
   )
     return "its sender is malformed";
   if (typeof sentAt !== "number" || !Number.isFinite(sentAt))

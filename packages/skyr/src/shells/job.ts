@@ -1,7 +1,8 @@
 /**
  * Background jobs on disk and as process groups. A job's directory is its record: the command,
  * the log, the exit status and why it was stopped. Nothing here needs a Pi session; the caller
- * passes in the tail function and words the errors for its reader.
+ * passes in the tail function and words the errors for its reader. The `skyr-peers` server loads
+ * this with plain Node, so it keeps to TypeScript that Node can strip and imports nothing from Pi.
  */
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";

@@ -1,5 +1,7 @@
+import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { afterEach, expect, test, vi } from "vitest";
 import { followVaka } from "../src/peers/vaka.js";
+import { shellRuntime } from "./shells-runtime.js";
 
 afterEach(() => vi.useRealTimers());
 
@@ -56,4 +58,34 @@ test("a mark older than 5 s counts for nothing", () => {
   vi.advanceTimersByTime(5_000);
   expect(vaka.take("old")).toBe(false);
   expect(vaka.take("new")).toBe(false);
+});
+
+test("every runtime Pi builds, after /new, a reload and /resume, follows vaka once, and none it retired does", async () => {
+  const real = createEventBus();
+  let live = 0;
+  const eventBus = {
+    ...real,
+    on(channel: string, handler: (data: unknown) => void) {
+      const off = real.on(channel, handler);
+      if (channel !== "vaka:user-message") return off;
+      live++;
+      let on = true;
+      return () => {
+        if (on) live--;
+        on = false;
+        off();
+      };
+    },
+  };
+  const rt = await shellRuntime({ eventBus });
+  const first = rt.session.sessionFile as string;
+  expect(live).toBe(1);
+  await rt.newSession();
+  expect(live).toBe(1);
+  await rt.session.reload();
+  expect(live).toBe(1);
+  await rt.resume(first);
+  expect(live).toBe(1);
+  await rt.quit();
+  expect(live).toBe(0);
 });

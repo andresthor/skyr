@@ -23,7 +23,8 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "probe:claude": "SKYR_PROBE_CLAUDE=1 vitest run test/claude-frame.probe.test.ts"
   },
   "dependencies": {
     "turndown": "7.2.4"

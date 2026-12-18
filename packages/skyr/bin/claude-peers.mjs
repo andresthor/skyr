@@ -16,8 +16,13 @@ import { fileURLToPath } from "node:url";
 // Stripped sources are kept per file version: Node's own type stripping costs about 30 MB in
 // every one of these servers, the cache only in the first after a change
 const runtime = process.env.XDG_RUNTIME_DIR;
-const cache = runtime ? join(runtime, "skyr-peers", "js") : undefined;
-if (cache) mkdirSync(cache, { recursive: true, mode: 0o700 });
+let cache = runtime ? join(runtime, "skyr-peers", "js") : undefined;
+try {
+  if (cache) mkdirSync(cache, { recursive: true, mode: 0o700 });
+} catch {
+  // without a cache every server strips the types itself; the server says why it is off, if it is
+  cache = undefined;
+}
 
 registerHooks({
   resolve(specifier, context, next) {

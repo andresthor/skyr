@@ -38,7 +38,7 @@ describe("readSkyrFile", () => {
     );
     expect(data).toEqual({ voice: {} });
     expect(problems).toEqual([
-      'skyr.json: "voicee" is not a section; ignored (sections: voice, advisor, ui)',
+      'skyr.json: "voicee" is not a section; ignored (sections: voice, advisor, ui, notify)',
     ]);
   });
 
@@ -48,8 +48,8 @@ describe("readSkyrFile", () => {
     );
     expect(data).toEqual({});
     expect(problems).toEqual([
-      'skyr.json: "webSearch" is not a section; ignored (sections: voice, advisor, ui)',
-      'skyr.json: "subagent" is not a section; ignored (sections: voice, advisor, ui)',
+      'skyr.json: "webSearch" is not a section; ignored (sections: voice, advisor, ui, notify)',
+      'skyr.json: "subagent" is not a section; ignored (sections: voice, advisor, ui, notify)',
     ]);
   });
 
@@ -116,7 +116,7 @@ describe("reporting", () => {
       skyr: { voicee: {}, voice: { frobnicate: true } },
     });
     expect([...parent.notices].sort()).toEqual([
-      'skyr.json: "voicee" is not a section; ignored (sections: voice, advisor, ui)',
+      'skyr.json: "voicee" is not a section; ignored (sections: voice, advisor, ui, notify)',
       expect.stringMatching(
         /^skyr\.json: voice\."frobnicate" is not a setting; ignored/,
       ),

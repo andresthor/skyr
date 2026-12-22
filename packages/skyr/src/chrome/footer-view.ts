@@ -288,7 +288,8 @@ export function footerLines(
         cacheHit !== undefined &&
         `CH${Math.round(cacheHit)}%`,
     ].filter((part): part is string => part !== false);
-    return ink(parts.join(" "), "muted");
+    // Inked, an empty group would still be drawn between its separators
+    return parts.length > 0 ? ink(parts.join(" "), "muted") : "";
   };
 
   /** `anthropic Σ $4.12·day  $102·mo`: one provider's spend, never a total across providers. */

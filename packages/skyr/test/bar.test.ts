@@ -355,12 +355,29 @@ test("alt+a opens the bar on AGENTS and closes it; alt+s opens it on the other t
 
   press(parent, "alt+s");
   expect(bar().tab).toBe("SHELLS");
-  expect(bar().lines[1]).toContain("nothing running");
+  expect(bar().lines[1]).toContain("no background shells");
   press(parent, "alt+s");
   expect(bar().tab).toBe("AGENTS");
 
   held.release();
   await run;
+});
+
+test("alt+a opens the tab that has something in it, and the last one when both or neither have", () => {
+  const { bar, set, host } = standalone();
+  const opensOn = () => {
+    bar.toggle();
+    const header = host.mounted(BAR)?.render(100)[0] ?? "";
+    bar.toggle();
+    return /\[(AGENTS|SHELLS)/.exec(header)?.[1];
+  };
+  expect(opensOn()).toBe("AGENTS");
+  set("shells", [rowOf("s1")]);
+  expect(opensOn()).toBe("SHELLS");
+  set("agents", [rowOf("a1")]);
+  expect(opensOn()).toBe("SHELLS");
+  set("shells", []);
+  expect(opensOn()).toBe("AGENTS");
 });
 
 test("two alt+a in one tick end closed", async () => {

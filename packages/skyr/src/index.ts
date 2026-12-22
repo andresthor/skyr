@@ -11,6 +11,8 @@ import { reportSkyrFile } from "./config.js";
 import { registerContext } from "./context/index.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
+import { registerRecap } from "./recap.js";
+import { registerSessionNames } from "./session-names.js";
 import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
 import { registerSubagent } from "./subagent/index.js";
@@ -38,6 +40,8 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerAdvisor(pi, steps);
   registerBtw(pi);
   registerContext(pi);
+  registerSessionNames(pi);
+  registerRecap(pi);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

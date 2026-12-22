@@ -148,6 +148,8 @@ export async function parentSession(o: {
   git?: boolean;
   /** The run mode extensions see; Pi's default is print. */
   mode?: ExtensionContext["mode"];
+  /** Leave a terminal session unnamed, so skyr asks the model for a name after its first task. */
+  unnamed?: boolean;
   /** UI methods spread over the recording `setWidget` and `notify`, and a `setWorkingIndicator`, `setFooter` and editor slot that do nothing. */
   ui?: Partial<ExtensionUIContext>;
   /** Written to `<agentDir>/skyr.json` as JSON; a string is written as it is. */
@@ -234,6 +236,9 @@ export async function parentSession(o: {
     resourceLoader,
     customTools: o.customTools,
   });
+  // The request for a name would take a scripted reply meant for the test's own prompts
+  if (o.mode === "tui" && !o.unnamed)
+    session.sessionManager.appendSessionInfo("test");
   const { setWidget, ...widgets } = widgetHost();
   const notices: string[] = [];
   const statuses = new Map<string, string>();

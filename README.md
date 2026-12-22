@@ -35,6 +35,7 @@ the TypeScript source directly, so there is nothing to build.
 - **Peer messaging** — your interactive sessions message each other with `list_peers` and `send_peer`; messages are held for you by default, and `/peers` delivers or drops them.
 - **`ask_user`** — questions with options in place of the input editor, up to four at once, with a Review tab and a receipt that survives a resume.
 - **`/btw`** — ask a side question, also while the agent works; the answer opens in a box and never enters the conversation.
+- **Sessions you can find again** — a session names itself after its first task, and one left for over an hour opens with two lines: what was done and what comes next.
 - **`/context`** — what fills the context window, part by part, down to each context file and tool.
 - **Dictation** — `ctrl+space` dictates into the input editor: interims follow the cursor as ghost text, commits land at the cursor, and text is never auto-sent.
 - **Advisor** — a stronger model reviews the session before the agent commits to an approach or declares a task done, once `skyr.json` names one.
@@ -81,6 +82,8 @@ What changes on your screen:
 | Editor | a working line with a spinner, the run's time and the interrupt key; `/reload` keeps the draft and refills ↑ history | [docs/editor.md](docs/editor.md) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
+| Session names | a short name after the first finished task, never over one you gave | [docs/session-names.md](docs/session-names.md) |
+| Recap | two lines when you open a session left for over an hour | [docs/recap.md](docs/recap.md) |
 | Context | `/context` shows the total and an estimate for each part | [docs/context.md](docs/context.md) |
 | Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it | [docs/subagents.md](docs/subagents.md) |
 | Footer | context meter, turns and cost, token totals, per-provider spend | [docs/footer.md](docs/footer.md) |

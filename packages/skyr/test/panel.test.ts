@@ -172,3 +172,11 @@ test.each(["body", "hints", "key"] as const)(
     expect(d.closed).toHaveBeenCalledTimes(1);
   },
 );
+
+test("the content closes its own box, once", async () => {
+  const d = await open({ body: () => [" hello"] });
+  d.panel.close();
+  await d.settled;
+  d.panel.close();
+  expect(d.closed).toHaveBeenCalledTimes(1);
+});

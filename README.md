@@ -81,7 +81,9 @@ What changes on your screen:
 
 | Piece | What it does | Details |
 | --- | --- | --- |
+| Done bell | a bell and a desktop notification after 30 s or more of work, once nothing runs in the background | [docs/tools.md](docs/tools.md#telling-you-when-its-done) |
 | Editor | a working line with a spinner, the run's time and the interrupt key; `alt+p` parks a draft; ↑ reaches earlier sessions' prompts | [docs/editor.md](docs/editor.md) |
+| `/fork-pane` | forks the session into a Rex pane beside this one | [docs/tools.md](docs/tools.md#fork-into-a-pane) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
 | Session names | a short name after the first finished task, never over one you gave | [docs/session-names.md](docs/session-names.md) |
@@ -111,6 +113,7 @@ Everything lives in `<agentDir>/skyr.json` — `<agentDir>` is the agent dir Pi 
 
 - [`advisor`](docs/advisor.md) — off until a model is named; every call sends the whole branch to that model's provider.
 - [`voice`](docs/voice.md) — language, keyterms, replacements and Corti formatting rules; `CORTI_*` credentials come from the environment.
+- `notify` — `false` stops the bell and notification after [long work](docs/tools.md#telling-you-when-its-done).
 - [`ui`](docs/footer.md) — give Pi's footer, rows and transcript back with `false` values. See also [built-in rows and blocks](docs/tool-rows.md).
 
 &nbsp;

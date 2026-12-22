@@ -47,6 +47,8 @@ export interface Panel {
   /** The panel has the keyboard, so an input in the body draws its cursor. */
   readonly focused: boolean;
   redraw(): void;
+  /** Closes the box, as the cancel key does; does nothing once it is closed. */
+  close(): void;
   /** Puts body row `row` at the top, as far as the body's length allows at each draw; `body` may call it. */
   scrollTo(row: number): void;
 }
@@ -188,6 +190,7 @@ export async function openPanel(
         return component.focused;
       },
       redraw: () => tui.requestRender(),
+      close: finish,
       scrollTo: (row) => {
         wanted = Math.max(0, row);
       },

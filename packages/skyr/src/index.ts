@@ -9,6 +9,7 @@ import { registerBtw } from "./btw/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
 import { registerContext } from "./context/index.js";
+import { registerForkPane } from "./fork-pane.js";
 import { registerNestedAgents } from "./nested-agents.js";
 import { registerNotify, trackWork } from "./notify.js";
 import { registerPeers } from "./peers/index.js";
@@ -53,6 +54,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerContext(pi);
   registerSessionNames(pi);
   registerRecap(pi);
+  registerForkPane(pi);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

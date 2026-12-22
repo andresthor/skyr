@@ -27,3 +27,11 @@ After work of 30 s or more, skyr waits three quiet seconds and rings the termina
 agent has settled and no subagent or shell is still running. A new message starts the clock again;
 Esc rings nothing. It rings whether or not you are looking, since Pi does not say. While a shell
 such as a dev server stays up, it does not ring. `"notify": false` in `skyr.json` turns it off.
+
+## Fork into a pane
+
+`/fork-pane` opens a Rex pane beside this one, running a fork of the session, once the agent is
+idle. It needs `pi` to be running inside Rex; elsewhere it says so, and Pi's `/fork` forks in
+place. The new `pi` gets the flags that limit or extend this one (tools, extensions, MCP, skills, themes,
+system prompt, approval) and its session folder. After `/tree`, send a message before forking.
+

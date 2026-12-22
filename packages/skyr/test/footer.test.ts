@@ -431,7 +431,11 @@ test("context reads ? after a compaction", async () => {
 });
 
 test("one turn_end reads the context once", async () => {
-  const { parent } = await tuiSession();
+  const { parent } = await tuiSession(undefined, () => {
+    // Storing the prompt may cost a read of its own, by when an earlier refresh runs
+    context.mockClear();
+    return fauxAssistantMessage("ok");
+  });
   const context = vi.spyOn(parent.session, "getContextUsage");
   await parent.session.prompt("go");
   expect(context).toHaveBeenCalledTimes(1);
@@ -722,7 +726,8 @@ test("roots come from getAgentDir(), never a literal path", async () => {
 });
 
 test("a scan runs at start and after agent_settled and on no timer", async () => {
-  fakeClock(new Date());
+  // Noon, so that the half hour below stays within the day
+  fakeClock(new Date(new Date().setHours(12, 0, 0, 0)));
   const agentDir = scratchDir("agent");
   spent(agentDir, "a", "anthropic", 1);
   const run = await spendFooter(agentDir, "anthropic");

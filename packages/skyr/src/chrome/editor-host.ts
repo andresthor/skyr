@@ -11,6 +11,7 @@ import type {
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { loadPi } from "../pi.js";
+import { olderPrompts, textOfContent } from "../prompt-history.js";
 import { type Tier, tierOf } from "../ui/caps.js";
 import type { Paint } from "../ui/palette.js";
 import type { BarKeys } from "./bar.js";
@@ -44,13 +45,8 @@ function promptsOf(
   const prompts: string[] = [];
   for (const entry of sessionManager.buildContextEntries()) {
     if (entry.type !== "message" || entry.message.role !== "user") continue;
-    const { content } = entry.message;
-    // Entries are read unvalidated: old or hand-edited files hold user messages without content, which Pi reads as empty
-    if (typeof content === "string") prompts.push(content);
-    else if (Array.isArray(content))
-      prompts.push(
-        content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-      );
+    const text = textOfContent(entry.message.content);
+    if (text !== undefined) prompts.push(text);
   }
   return prompts;
 }
@@ -79,7 +75,10 @@ export function createEditorHost(deps: {
       if (installed && installed !== factory) return;
       // At startup Pi fills the editor after the bind; otherwise it filled the editor this one replaces
       let unfilled = reason === "startup";
-      const { CustomEditor } = await loadPi();
+      const [{ CustomEditor }, older] = await Promise.all([
+        loadPi(),
+        olderPrompts(ctx.sessionManager),
+      ]);
       if (mine !== generation) return;
       // Pi's theme handle is one live proxy, so /theme reaches the editor
       const paint: Paint = { theme: ctx.ui.theme, mode };
@@ -112,9 +111,13 @@ export function createEditorHost(deps: {
           embedWorkingStatus: true,
         });
         // Read per build: Pi builds again after prompts the first build never saw
+        const current = promptsOf(ctx.sessionManager);
+        const own = new Set(current.map((prompt) => prompt.trim()));
+        // Earlier sessions first, so ↑ reaches this session's prompts before theirs
+        for (const prompt of older)
+          if (!own.has(prompt)) editor.addToHistory(prompt);
         if (!unfilled)
-          for (const prompt of promptsOf(ctx.sessionManager))
-            editor.addToHistory(prompt);
+          for (const prompt of current) editor.addToHistory(prompt);
         unfilled = false;
         return editor;
       };

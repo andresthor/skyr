@@ -15,3 +15,10 @@ resolve, extends it. If another extension installs its own editor first, skyr le
 working line, and Pi's own loader shows. A `/reload` keeps a draft's text and refills ↑ history
 with the session's prompts (not slash or `!` commands, nor prompts before a compaction), and
 drops undo; a large paste comes back written out in full instead of as its `[paste #…]` marker.
+
+## History across sessions
+
+↑ also reaches the prompts sent in this folder's earlier sessions, `pi -p` runs included, after this session's own
+prompts: the newest 100, which is as many as Pi's editor keeps. They are read from the 50 most
+recently written session files, skipping any over 8 MiB; a session directory you share between folders counts theirs too.
+

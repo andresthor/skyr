@@ -1,11 +1,13 @@
 // The editor skyr installs: one factory per terminal session, built from Pi's own editor class.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createBar } from "../src/chrome/bar.js";
 import { createEditorHost } from "../src/chrome/editor-host.js";
 import { loaderIndicator } from "../src/ui/spinner.js";
-import { parentSession } from "./session.js";
+import { parentSession, scratchDir } from "./session.js";
 import { realIndicator, recordingUi } from "./ui.js";
 import {
   keybindings,
@@ -342,4 +344,40 @@ test("skyr's real session mounts the working line over voice over the bar's keys
     "BarKeysEditor",
     "CustomEditor",
   ]);
+});
+
+test("up reaches this session's prompts first, then earlier sessions'", async () => {
+  const dir = scratchDir("history");
+  writeFileSync(
+    join(dir, "old.jsonl"),
+    [
+      { type: "session", cwd: "/work" },
+      said("user", "older"),
+      said("user", "mine"),
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n"),
+  );
+  const host = newHost();
+  const ctx = voiceCtx();
+  await host.mount(
+    {
+      ui: ctx.ui,
+      sessionManager: {
+        buildContextEntries: () => [said("user", "mine")],
+        getCwd: () => "/work",
+        getSessionDir: () => dir,
+        getSessionFile: () => undefined,
+      },
+      isIdle: () => true,
+    } as never,
+    "resume",
+  );
+  const editor = mountedEditor(ctx.ui);
+  const up = () => {
+    editor.handleInput("\u001b[A");
+    return editor.getText();
+  };
+  editor.render(40);
+  expect([up(), up(), up()]).toEqual(["mine", "older", "older"]);
 });

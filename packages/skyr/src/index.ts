@@ -33,7 +33,9 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerWebFetch(pi, steps);
   registerWebSearch(pi, steps);
   registerEditHint(pi);
-  registerNestedAgents(pi);
+  // A subagent loads context files whatever the parent's flags, so only this session asks
+  if (!process.argv.some((a) => a === "--no-context-files" || a === "-nc"))
+    registerNestedAgents(pi);
   registerVoice(pi, chrome.editor);
   registerSubagent(pi, chrome.bar, steps);
   registerAskUser(pi, steps);

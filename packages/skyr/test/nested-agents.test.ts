@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -139,4 +140,42 @@ test("--no-context-files sends nothing, and a file over 32 KiB is cut", async ()
   const [big] = sent(parent.requests.at(-1)!);
   expect(big).toContain("[cut: read pkg/AGENTS.md for the rest]");
   expect(big!.length).toBeLessThan(34_000);
+});
+
+test("a FIFO named like a context file is passed over", async () => {
+  const parent = await parentSession({
+    respond: script(fauxAssistantMessage([read("a", "pkg/lib/a.ts")])),
+  });
+  tree(parent.cwd);
+  execFileSync("mkfifo", [join(parent.cwd, "pkg", "lib", "AGENTS.md")]);
+  await parent.session.prompt("go");
+  expect(paths(parent.requests.at(-1)!)).toEqual([
+    "pkg/AGENTS.md",
+    "pkg/lib/CLAUDE.md",
+  ]);
+});
+
+test("a compaction that drops the file lets the next read send it again", async () => {
+  let reads = 0;
+  const parent = await parentSession({
+    respond: (context) => {
+      const last = context.messages.at(-1)!;
+      return last.role === "user" && textOf(last) === "go"
+        ? fauxAssistantMessage([read(`r${reads++}`, "pkg/lib/a.ts")])
+        : fauxAssistantMessage("done");
+    },
+  });
+  tree(parent.cwd);
+  await parent.session.prompt("go");
+  parent.session.settingsManager.applyOverrides({
+    compaction: { keepRecentTokens: 1 },
+  });
+  await parent.session.compact();
+  const before = parent.requests.length;
+  await parent.session.prompt("go");
+  expect(sent(parent.requests[before]!)).toEqual([]);
+  expect(paths(parent.requests.at(-1)!)).toEqual([
+    "pkg/AGENTS.md",
+    "pkg/lib/CLAUDE.md",
+  ]);
 });

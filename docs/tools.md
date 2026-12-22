@@ -16,3 +16,7 @@ configure.
   replacement is already in the file. It stays quiet when nothing is close, and on files over
   512 KiB.
 - **A wrong path**, on `edit` or `read`, gets up to three similar names from the same folder.
+- **A folder's own instructions:** the first `read` under a folder below the working one sends
+  that folder's `AGENTS.md`, or `CLAUDE.md`, before the model's next turn. Once per branch of the
+  session, in trusted projects only, never from `node_modules`. `--no-context-files` turns it off in the main
+  session; subagents load context files either way, as Pi's own do.

@@ -7,6 +7,7 @@ import { registerAdvisor } from "./advisor/index.js";
 import { registerAskUser } from "./ask-user/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
+import { registerNestedAgents } from "./nested-agents.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
 import { registerShells } from "./shells/index.js";
@@ -32,6 +33,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerWebFetch(pi, steps);
   registerWebSearch(pi, steps);
   registerEditHint(pi);
+  registerNestedAgents(pi);
   registerVoice(pi, chrome.editor);
   registerSubagent(pi, chrome.bar, steps);
   registerAskUser(pi, steps);

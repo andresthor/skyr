@@ -59,10 +59,12 @@ interface Sent {
 
 /** Read from the session, since a reload drops what the last load remembered. */
 function lastRunStopped(ctx: Pick<ExtensionContext, "sessionManager">) {
-  const messages = ctx.sessionManager
+  // A `!command` run after the stop is a message too, but starts no run
+  const last = ctx.sessionManager
     .getBranch()
-    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-  const last = messages.at(-1);
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []))
+    .filter(({ role }) => role === "user" || role === "assistant")
+    .at(-1);
   return last?.role === "assistant" && last.stopReason === "aborted";
 }
 

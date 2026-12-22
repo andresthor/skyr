@@ -17,9 +17,13 @@ function rig() {
   const bus = new Map<string, (data: unknown) => void>();
   const queue: string[] = [];
   const notices: string[] = [];
+  const branch: object[] = [];
   const ctx = {
     hasPendingMessages: () => queue.length > 0,
     ui: { notify: (text: string) => notices.push(text) },
+    sessionManager: {
+      getBranch: () => branch.map((message) => ({ type: "message", message })),
+    },
   };
   let press = () => {};
   const front = createFront({
@@ -40,6 +44,8 @@ function rig() {
     front,
     emit,
     notices,
+    /** The messages of the session, as a reload finds them. */
+    branch,
     press: () => press(),
     /** Pi's order: the input handlers, then the queue. */
     write(
@@ -213,5 +219,21 @@ test("a run the user stopped counts as stopped until the next one starts", () =>
   emit("agent_start");
   expect(front.stopped()).toBe(false);
   emit("agent_settled", { aborted: false });
+  expect(front.stopped()).toBe(false);
+});
+
+test("a reload reads the stop back from the session, past a `!command` run since, and no other start does", () => {
+  const { front, emit, branch } = rig();
+  branch.push(
+    { role: "user" },
+    { role: "assistant", stopReason: "aborted" },
+    { role: "bashExecution" },
+  );
+  emit("session_start", { reason: "reload" });
+  expect(front.stopped()).toBe(true);
+  emit("session_start", { reason: "resume" });
+  expect(front.stopped()).toBe(false);
+  branch.push({ role: "user" }, { role: "assistant", stopReason: "stop" });
+  emit("session_start", { reason: "reload" });
   expect(front.stopped()).toBe(false);
 });

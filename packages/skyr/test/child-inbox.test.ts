@@ -62,13 +62,19 @@ function child(
     onListen?: (send: Deliver) => void;
     onEvent?: (event: ChildEvent, send: Deliver) => void;
     signal?: AbortSignal;
+    /** A reply cut at 1 is one Pi doesn't take for a full context and retry. */
+    maxTokens?: number;
   } = {},
 ) {
   const log: string[] = [];
   const requests: TranscriptContext[] = [];
   let deliver: Deliver = () => {};
   const send: Deliver = (message) => deliver(message);
-  const faux = fauxProvider();
+  const faux = fauxProvider(
+    o.maxTokens === undefined
+      ? {}
+      : { models: [{ id: "faux-1", maxTokens: o.maxTokens }] },
+  );
   faux.setResponses(
     Array.from({ length: 20 }, () => (context: TranscriptContext) => {
       requests.push(context);
@@ -288,6 +294,76 @@ test("an empty reply to a late message leaves the finished answer, also when a l
     { extension: atSettle(note("a")) },
   );
   expect(await two.result).toMatchObject({ text: "first answer", late: "400" });
+});
+
+test("a run that got no message fails as before, also when a server ended its tool call with stop", async () => {
+  const run = child([
+    () =>
+      fauxAssistantMessage(
+        [
+          { type: "text", text: "Let me look at the files." },
+          fauxToolCall("ls", {}),
+        ],
+        { stopReason: "stop" },
+      ),
+    () =>
+      fauxAssistantMessage("", {
+        stopReason: "error",
+        errorMessage: "400 invalid request",
+      }),
+  ]);
+  const result = await run.result;
+
+  expect(run.requests).toHaveLength(2);
+  expect(result).toMatchObject({
+    status: "failed",
+    error: "400 invalid request",
+  });
+  expect(result.late).toBeUndefined();
+});
+
+test("a message read in the middle of the work does not make a later failure an answer", async () => {
+  const run = child(
+    [
+      () => fauxAssistantMessage(fauxToolCall("ls", {})),
+      () =>
+        fauxAssistantMessage("", { stopReason: "error", errorMessage: "x" }),
+    ],
+    {
+      onEvent: (event, send) => {
+        if (event.type === "tool") send(note("a"));
+      },
+    },
+  );
+
+  expect((await run.result).status).toBe("failed");
+});
+
+test("an answer cut at the output limit survives a failed late turn, and a late turn cut before any text says so", async () => {
+  const cut = (text: string) =>
+    fauxAssistantMessage(text, { stopReason: "length" });
+  const failed = child(
+    [
+      () => cut("long cut answer"),
+      () =>
+        fauxAssistantMessage("", { stopReason: "error", errorMessage: "400" }),
+    ],
+    { extension: atSettle(note("a")), maxTokens: 1 },
+  );
+  expect(await failed.result).toMatchObject({
+    status: "done",
+    text: "long cut answer",
+    late: "400",
+  });
+
+  const empty = child(
+    [() => fauxAssistantMessage("first answer"), () => cut("")],
+    { extension: atSettle(note("a")), maxTokens: 1 },
+  );
+  expect(await empty.result).toMatchObject({
+    text: "first answer",
+    late: "it ended without an answer",
+  });
 });
 
 test("a run that never gave an answer has no late reason", async () => {

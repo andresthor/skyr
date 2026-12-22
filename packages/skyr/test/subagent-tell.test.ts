@@ -287,6 +287,17 @@ test("ids sent as a JSON string reach the subagent they name", async () => {
   expect(await delivered(parent)).toContain("You sent this subagent");
 });
 
+test("a lone id that is also a JSON number stays the id", async () => {
+  const parent = await parentSession({
+    respond: () => fauxAssistantMessage(""),
+  });
+  const tool =
+    parent.session.extensionRunner.getToolDefinition("tell_subagents")!;
+  const args = { to: "12e45678", message: "m" };
+
+  expect(tool.prepareArguments!(args)).toEqual(args);
+});
+
 test("a late message whose turn fails comes with the finished answer and the way to take it up", async () => {
   let turn = 0;
   const first = hold();

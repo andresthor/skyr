@@ -148,7 +148,9 @@ export async function runChildSession(
       reportError === undefined &&
       extensionError === undefined,
   );
-  // The last answer it finished: a message that reaches it then gets a further turn, which may give none
+  // The text of its latest reply, when that reply ends the work: some servers end one that calls tools with "stop" too
+  let reply: string | undefined;
+  // The answer it had finished when the latest message reached it
   let finished: string | undefined;
   const unsubscribe = session.subscribe((event) => {
     inbox.observe(event);
@@ -165,15 +167,18 @@ export async function runChildSession(
       event.message.role === "assistant"
     ) {
       usage = addUsage(usage, event.message.usage);
-      if (event.message.stopReason === "stop") {
-        const said = event.message.content
-          .map((part) => (part.type === "text" ? part.text : ""))
-          .join("")
-          .trim();
-        if (said) finished = said;
-      }
+      const { content, stopReason } = event.message;
+      const ends =
+        (stopReason === "stop" || stopReason === "length") &&
+        !content.some((part) => part.type === "toolCall");
+      const said = content
+        .map((part) => (part.type === "text" ? part.text : ""))
+        .join("")
+        .trim();
+      reply = ends && said ? said : undefined;
       report({ type: "turn", usage });
-    }
+    } else if (event.type === "message_start" && event.message.role === "user")
+      finished = reply ?? finished;
   });
   // Listener first: one added after the abort would never fire.
   o.signal.addEventListener("abort", stop, { once: true });
@@ -211,6 +216,8 @@ export async function runChildSession(
       if (ended === "error" || ended === "aborted") break;
       const more = await inbox.next();
       if (more === undefined) break;
+      // An extension that keeps the prompt from the model leaves no event to set it on
+      finished = reply ?? finished;
       try {
         await session.prompt(more, { expandPromptTemplates: false });
       } catch (error: unknown) {
@@ -248,7 +255,7 @@ export async function runChildSession(
       lost ??
       (last?.stopReason === "error"
         ? (last.errorMessage ?? "no error message")
-        : result.text === undefined && finished
+        : reply === undefined && finished
           ? "it ended without an answer"
           : undefined);
     if (failure !== undefined && !o.signal.aborted)

@@ -391,10 +391,13 @@ export function registerSubagent(
     description: TELL_ABOUT,
     promptSnippet: "Send a message to subagents that are still running",
     parameters: TellParams,
-    prepareArguments: (args) =>
-      (isRecord(args) && "to" in args
-        ? { ...args, to: parseList(args.to) }
-        : args) as Static<typeof TellParams>,
+    prepareArguments: (args) => {
+      const to = isRecord(args) ? parseList(args.to) : undefined;
+      // A lone id can itself be JSON: `12e45678` is a number
+      return (
+        isRecord(args) && Array.isArray(to) ? { ...args, to } : args
+      ) as Static<typeof TellParams>;
+    },
     async execute(_toolCallId, { to, message }, signal) {
       let told: Told[];
       try {

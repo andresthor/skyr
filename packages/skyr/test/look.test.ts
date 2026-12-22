@@ -451,6 +451,25 @@ test("an unchanged session is not drawn again, and a changed one is", () => {
   expect(d.look.lines(60, paint)).not.toBe(before);
 });
 
+test("a call is named as its own transcript row names it", () => {
+  const d = subagent();
+  d.write(
+    asked("go") +
+      replied([
+        toolCall("1", "read", { path: "a.ts", offset: 10, limit: 5 }),
+        toolCall("2", "grep", { pattern: "x", path: "src", glob: "*.ts" }),
+        toolCall("3", "edit", { path: "b.ts" }),
+        toolCall("4", "read", {}),
+      ]),
+  );
+  expect(d.text().slice(2)).toEqual([
+    " • read     a.ts:10-14",
+    ' • grep     "x" src (*.ts)',
+    " • edit     b.ts",
+    " • read",
+  ]);
+});
+
 test("steps before a few large results still show", () => {
   const d = subagent();
   const large = (id: string) =>

@@ -8,13 +8,16 @@ import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { BarRow, Look } from "../chrome/bar.js";
 import { isRecord } from "../guards.js";
 import { textOfContent } from "../prompt-history.js";
-import { titleOf } from "../shells/store.js";
 import { type Tail, tailReader } from "../tail.js";
-import { pathSubject, strOf } from "../tools/builtin/shapes.js";
+import { bashView } from "../tools/builtin/bash.js";
+import { readView, writeView } from "../tools/builtin/files.js";
+import { findView, grepView, lsView } from "../tools/builtin/search.js";
+import { strOf } from "../tools/builtin/shapes.js";
 import { glyphsOf, type Mark } from "../ui/caps.js";
 import { fitToWidth } from "../ui/fit.js";
 import { type Paint, styled, type Token } from "../ui/palette.js";
 import { drawRecord, type RecordSpec } from "../ui/record.js";
+import type { Row, ToolView } from "../ui/row.js";
 import { clip, oneLine, sanitize } from "../ui/text.js";
 import { LEAD } from "./child/protocol.js";
 import type { RunSnapshot } from "./store.js";
@@ -43,45 +46,47 @@ interface Transcript {
   open: Set<string>;
 }
 
+/** Pi's own tools by their rows, which also name a call that has not returned; `edit` has `write`'s. */
+const ROWS: Readonly<
+  Record<string, (view: ToolView<object>) => Row | undefined>
+> = {
+  bash: bashView,
+  read: readView,
+  write: writeView,
+  edit: writeView,
+  ls: lsView,
+  grep: grepView,
+  find: findView,
+};
+
 /** What a tool call acts on, named as its transcript row names it. */
 function calledOf(name: string, args: Record<string, unknown>): Called {
-  const text = (key: string) => strOf(args[key]) ?? "";
   const as = (
     verb: string,
     subject: string,
     subjectKind: Called["subjectKind"] = "text",
   ): Called => ({ verb, subject: [clip(subject, TEXT_CHARS)], subjectKind });
-  const path = strOf(args.path) ?? strOf(args.file_path);
-  switch (name) {
-    case "bash":
-      return as(name, titleOf(text("command")));
-    case "read":
-    case "write":
-    case "edit":
-    case "ls":
-      return as(name, pathSubject(path), "path");
-    case "grep":
-      return as(
-        name,
-        [`"${text("pattern")}"`, path && pathSubject(path)]
-          .filter(Boolean)
-          .join(" "),
-      );
-    case "find":
-      return as(
-        name,
-        path ? `${text("pattern")} in ${pathSubject(path)}` : text("pattern"),
-      );
-    case "web_search":
-      return as("search", `"${text("query")}"`);
-    case "web_fetch":
-      return as("fetch", text("url").replace(/^https:\/\//, ""), "path");
-    default:
-      return as(
-        clip(name, VERB_CHARS),
-        Object.values(args).find((v) => typeof v === "string") ?? "",
-      );
-  }
+  const row = Object.hasOwn(ROWS, name)
+    ? ROWS[name]?.({ args, state: {}, memo: {}, expanded: false })
+    : undefined;
+  if (row)
+    return {
+      verb: name,
+      subject: row.head.subject.map((text) => clip(text, TEXT_CHARS)),
+      subjectKind: row.head.subjectKind,
+    };
+  if (name === "web_search")
+    return as("search", `"${strOf(args.query) ?? ""}"`);
+  if (name === "web_fetch")
+    return as(
+      "fetch",
+      (strOf(args.url) ?? "").replace(/^https:\/\//, ""),
+      "path",
+    );
+  return as(
+    clip(name, VERB_CHARS),
+    Object.values(args).find((v) => typeof v === "string") ?? "",
+  );
 }
 
 /** The message of a session line; undefined for any other entry and for a line still being written. */

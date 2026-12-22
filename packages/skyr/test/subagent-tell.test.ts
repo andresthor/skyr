@@ -267,6 +267,55 @@ test("a subagent still starting is unconfirmed, never landed, and gets the messa
   expect(answer).toContain("it read it before it ended");
 });
 
+test("ids sent as a JSON string reach the subagent they name", async () => {
+  const child = heldChild();
+  const parent = await parentSession({
+    respond: scriptTurns(child.respond, start({ prompt: "bg" }), (context) =>
+      fauxAssistantMessage(
+        fauxToolCall(
+          "tell_subagents",
+          { to: JSON.stringify(childIds(context)), message: "hello" },
+          { id: "tell" },
+        ),
+      ),
+    ),
+  });
+
+  await parent.session.prompt("go");
+  expect(resultOf(parent)).toMatch(/landed|unconfirmed/);
+  child.release();
+  expect(await delivered(parent)).toContain("You sent this subagent");
+});
+
+test("a late message whose turn fails comes with the finished answer and the way to take it up", async () => {
+  let turn = 0;
+  const first = hold();
+  const parent = await parentSession({
+    respond: scriptTurns(
+      (context, ...rest) => {
+        turn += 1;
+        return turn === 1
+          ? first.step(context, ...rest)
+          : fauxAssistantMessage("", {
+              stopReason: "error",
+              errorMessage: "400 invalid request",
+            });
+      },
+      start({ prompt: "bg" }),
+      tellAll("one more", first.entered),
+    ),
+  });
+
+  await parent.session.prompt("go");
+  first.release();
+  const answer = await delivered(parent);
+
+  expect(answer).toContain('status="done"');
+  expect(answer).toContain(
+    "the further turn for that failed (400 invalid request): this is the answer from before that turn. A task with continue can take the message up.",
+  );
+});
+
 test("a subagent that has ended is finished, and the way to give it more work is named", async () => {
   const parent = await parentSession({
     respond: scriptTurns(
@@ -362,6 +411,8 @@ test("a settled call never reads as still running, whatever became of each messa
   expect(head("unconfirmed").mark).toBe("mixed");
   expect(head("finished").mark).toBe("failed");
   expect(head("landed", "finished")).toMatchObject({ mark: "mixed", count: 2 });
+  // Saved by another build
+  expect(head("landed", "deferred").mark).toBe("done");
 });
 
 test("a row with a hostile message fits 20 columns, and its whole message shows expanded", async () => {

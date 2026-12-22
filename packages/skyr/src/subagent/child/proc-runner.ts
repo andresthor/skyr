@@ -5,7 +5,7 @@ import { platform, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRecord } from "../../guards.js";
 import {
-  PROTOCOL,
+  messageLine,
   readSnapshot,
   readStoredResult,
   writeJson,
@@ -70,10 +70,7 @@ export function processRunner(
         // A child that has ended, or closed its end, costs the message and nothing else (EPIPE)
         child.stdin?.on("error", () => undefined);
         listen?.((message) => {
-          if (child.stdin?.writable)
-            child.stdin.write(
-              `${JSON.stringify({ v: PROTOCOL, ...message })}\n`,
-            );
+          if (child.stdin?.writable) child.stdin.write(messageLine(message));
         });
         // Kept to a report-sized tail: the child's stderr joins only a failure message.
         let stderr = "";

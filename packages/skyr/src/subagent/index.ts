@@ -123,16 +123,16 @@ function lanesOf(details: unknown): RunSnapshot[] | undefined {
 }
 
 /**
- * `tasks` that some models send as a JSON string, parsed; anything else, or a string that is not
- * JSON, as it is. Pi's validator then wraps a lone task object in an array.
+ * A list that some models send as a JSON string, parsed; anything else, or a string that is not
+ * JSON, as it is. Pi's validator then wraps a lone entry in an array.
  */
-function parseTasks(tasks: unknown): unknown {
-  if (typeof tasks !== "string") return tasks;
+function parseList(list: unknown): unknown {
+  if (typeof list !== "string") return list;
   try {
-    const parsed: unknown = JSON.parse(tasks);
+    const parsed: unknown = JSON.parse(list);
     return parsed;
   } catch {
-    return tasks;
+    return list;
   }
 }
 
@@ -145,7 +145,7 @@ function tasksOf(
   args: unknown,
 ): { agent?: string; description?: string; cwd?: string }[] {
   if (typeof args !== "object" || args === null) return [];
-  const raw = "tasks" in args ? parseTasks(args.tasks) : args;
+  const raw = "tasks" in args ? parseList(args.tasks) : args;
   const tasks: unknown[] = Array.isArray(raw) ? raw : [raw];
   return tasks.flatMap((task) => {
     if (typeof task !== "object" || task === null) return [];
@@ -337,7 +337,7 @@ export function registerSubagent(
     prepareArguments: (args) => {
       if (!isRecord(args) || !("tasks" in args))
         return args as Static<typeof Params>;
-      const tasks = parseTasks(args.tasks);
+      const tasks = parseList(args.tasks);
       // Pi returns a throw here as the call's result; its own refusal echoes every argument and,
       // beside a role-shaped prompt, never says where the job goes.
       if (
@@ -391,6 +391,10 @@ export function registerSubagent(
     description: TELL_ABOUT,
     promptSnippet: "Send a message to subagents that are still running",
     parameters: TellParams,
+    prepareArguments: (args) =>
+      (isRecord(args) && "to" in args
+        ? { ...args, to: parseList(args.to) }
+        : args) as Static<typeof TellParams>,
     async execute(_toolCallId, { to, message }, signal) {
       let told: Told[];
       try {

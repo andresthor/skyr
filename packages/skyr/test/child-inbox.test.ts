@@ -240,6 +240,64 @@ test("a late message whose turn fails at the provider leaves the finished answer
   });
 });
 
+test("a message sent during the last model call whose turn fails leaves the finished answer, with why", async () => {
+  const run = child([
+    async (send) => {
+      send(note("a"));
+      await later();
+      return fauxAssistantMessage("first answer");
+    },
+    () =>
+      fauxAssistantMessage("half of", {
+        stopReason: "error",
+        errorMessage: "400 invalid request",
+      }),
+  ]);
+
+  expect(await run.result).toMatchObject({
+    status: "done",
+    text: "first answer",
+    error: undefined,
+    late: "400 invalid request",
+  });
+  expect(run.requests).toHaveLength(2);
+});
+
+test("an empty reply to a late message leaves the finished answer, also when a later one's turn fails", async () => {
+  const empty = () => fauxAssistantMessage("");
+  const one = child([() => fauxAssistantMessage("first answer"), empty], {
+    extension: atSettle(note("a")),
+  });
+  expect(await one.result).toMatchObject({
+    status: "done",
+    text: "first answer",
+    late: "it ended without an answer",
+  });
+
+  const two = child(
+    [
+      () => fauxAssistantMessage("first answer"),
+      async (send) => {
+        send(note("b"));
+        await later();
+        return empty();
+      },
+      () =>
+        fauxAssistantMessage("", { stopReason: "error", errorMessage: "400" }),
+    ],
+    { extension: atSettle(note("a")) },
+  );
+  expect(await two.result).toMatchObject({ text: "first answer", late: "400" });
+});
+
+test("a run that never gave an answer has no late reason", async () => {
+  const run = child([() => fauxAssistantMessage("")]);
+  const result = await run.result;
+
+  expect(result).toMatchObject({ status: "done", text: undefined });
+  expect(result.late).toBeUndefined();
+});
+
 test("a stop during a late message's turn is still a stop", async () => {
   const stop = new AbortController();
   const run = child(

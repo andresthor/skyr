@@ -10,8 +10,14 @@ import { realpathSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isRecord } from "../../guards.js";
-import { PROTOCOL, writeJson, zeroUsage } from "./protocol.js";
+import {
+  PROTOCOL,
+  readMessage,
+  type Snapshot,
+  type StoredResult,
+  writeJson,
+  zeroUsage,
+} from "./protocol.js";
 import { type Providers, runChildSession } from "./spec-session.js";
 import { registerChildTools } from "./tools.js";
 import type {
@@ -22,27 +28,6 @@ import type {
   Heard,
   Listen,
 } from "./types.js";
-
-interface Snapshot {
-  v: number;
-  id: string;
-  turns: number;
-  toolCalls: number;
-  activity: string | undefined;
-  tokens: number;
-  startedAt: number;
-  /** The child's own clock: a stalled verdict keys on heartbeat age, never event silence. */
-  now: number;
-  pid: number;
-  inbox?: Record<string, Heard>;
-}
-
-interface StoredResult extends ChildResult {
-  v: number;
-  /** Names a recovered answer even when the parent died before it arrived. */
-  description: string;
-  agent?: string;
-}
 
 const readSpec = (raw: unknown): { spec: ChildSpec } | { invalid: string } => {
   if (typeof raw !== "object" || raw === null)
@@ -102,19 +87,8 @@ export function readMessages(
     const lines = (pending + chunk).split("\n");
     pending = lines.pop() ?? "";
     for (const line of lines) {
-      let said: unknown;
-      try {
-        said = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (
-        isRecord(said) &&
-        said.v === PROTOCOL &&
-        typeof said.id === "string" &&
-        typeof said.text === "string"
-      )
-        deliver({ id: said.id, text: said.text });
+      const message = readMessage(line);
+      if (message) deliver(message);
     }
   });
 }

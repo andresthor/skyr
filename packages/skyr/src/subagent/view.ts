@@ -12,7 +12,7 @@ import {
   plural,
 } from "../ui/format.js";
 import type { Fact, RecordSpec } from "../ui/record.js";
-import { failedRow, type Row, type ToolView } from "../ui/row.js";
+import { failedRow, plainRow, type Row, type ToolView } from "../ui/row.js";
 import { sanitize, sanitizeBlock } from "../ui/text.js";
 import type { Told } from "./result.js";
 import {
@@ -281,7 +281,11 @@ export function tellRow({
   const told = toldOf(settled.details);
   if (!told)
     return {
-      ...failedRow({ ...head, subject: [named] }, settled, "tell_subagents"),
+      ...(settled.isError ? failedRow : plainRow)(
+        { ...head, subject: [named] },
+        settled,
+        "tell_subagents",
+      ),
       ...rail,
     };
   const record = ({ id, label, outcome }: Told): RecordSpec => ({

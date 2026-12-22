@@ -468,7 +468,7 @@ async function sweepJobs(
       body,
       notes: [
         ...(spill ? [spill] : []),
-        ...lateNote(stored),
+        ...lateNote(stored, false),
         ...leftWorktree(base, entry.name),
       ],
       run: {
@@ -1064,7 +1064,7 @@ export function createRuns(
             }),
             notes: [
               ...(spill ? [spill] : []),
-              ...lateNote(result),
+              ...lateNote(result, records.has(id)),
               ...(call.worktree
                 ? [
                     {

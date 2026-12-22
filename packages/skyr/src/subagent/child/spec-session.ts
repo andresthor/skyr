@@ -148,6 +148,8 @@ export async function runChildSession(
       reportError === undefined &&
       extensionError === undefined,
   );
+  // The last answer it finished: a message that reaches it then gets a further turn, which may give none
+  let finished: string | undefined;
   const unsubscribe = session.subscribe((event) => {
     inbox.observe(event);
     // Until now there was no run for an earlier stop to abort
@@ -163,6 +165,13 @@ export async function runChildSession(
       event.message.role === "assistant"
     ) {
       usage = addUsage(usage, event.message.usage);
+      if (event.message.stopReason === "stop") {
+        const said = event.message.content
+          .map((part) => (part.type === "text" ? part.text : ""))
+          .join("")
+          .trim();
+        if (said) finished = said;
+      }
       report({ type: "turn", usage });
     }
   });
@@ -176,8 +185,6 @@ export async function runChildSession(
       .at(-1);
   // Why a message the child took could not be run
   let lost: string | undefined;
-  // The answer it had finished before its latest further turn
-  let finished: string | undefined;
   try {
     o.listen?.((message) => inbox.receive(message));
     o.signal.throwIfAborted();
@@ -204,7 +211,6 @@ export async function runChildSession(
       if (ended === "error" || ended === "aborted") break;
       const more = await inbox.next();
       if (more === undefined) break;
-      finished = session.getLastAssistantText();
       try {
         await session.prompt(more, { expandPromptTemplates: false });
       } catch (error: unknown) {
@@ -242,7 +248,9 @@ export async function runChildSession(
       lost ??
       (last?.stopReason === "error"
         ? (last.errorMessage ?? "no error message")
-        : undefined);
+        : result.text === undefined && finished
+          ? "it ended without an answer"
+          : undefined);
     if (failure !== undefined && !o.signal.aborted)
       return finished
         ? { ...result, text: finished, late: failure }

@@ -116,7 +116,7 @@ test("a recovered answer whose late message's turn failed says so after it", asy
   await parent.session.prompt("go");
 
   expect(await recover(parent, { late: "400 invalid request" })).toMatch(
-    /RECOVERED-ANSWER\n<\/subagent-answer>\nA message reached it after it had finished, and the further turn for it failed \(400 invalid request\): this is the answer from before that message\./,
+    /RECOVERED-ANSWER\n<\/subagent-answer>\nIt had finished when a message reached it, and the further turn for that failed \(400 invalid request\): this is the answer from before that turn\.$/,
   );
 });
 

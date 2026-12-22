@@ -106,14 +106,17 @@ export async function answer(
   }
 }
 
-/** Says that the answer predates a message whose own turn failed; empty for any other result. */
-export const lateNote = ({ late }: Pick<ChildResult, "late">) =>
+/** Says that the answer predates a further turn that failed; empty for any other result. */
+export const lateNote = (
+  { late }: Pick<ChildResult, "late">,
+  continuable: boolean,
+) =>
   late === undefined
     ? []
     : [
         {
           kind: "line" as const,
-          text: `A message reached it after it had finished, and the further turn for it failed (${clip(late)}): this is the answer from before that message. A task with continue can take it up`,
+          text: `It had finished when a message reached it, and the further turn for that failed (${clip(late)}): this is the answer from before that turn.${continuable ? " A task with continue can take the message up." : ""}`,
         },
       ];
 

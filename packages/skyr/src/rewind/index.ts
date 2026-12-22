@@ -18,7 +18,7 @@ import { createRecorder, type Recorder } from "./recorder.js";
 import { restoreFiles } from "./restore.js";
 import {
   ENTRY,
-  lastRestore,
+  lastRewind,
   type PromptPoint,
   promptsOf,
   recordOf,
@@ -174,7 +174,8 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
   async function restore(plan: RewindPlan | undefined, cwd: string) {
     if (!plan || !saving) throw new Error("they are no longer saved");
     const { store, recorder } = saving;
-    const done = await recorder.during(() =>
+    if (plan.back.length === 0) return { restored: [], kept: plan.kept };
+    const done = await recorder.during(plan.back, () =>
       restoreFiles(store, plan.back, cwd),
     );
     return { restored: done.restored, kept: [...plan.kept, ...done.kept] };
@@ -241,7 +242,7 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       await saving?.recorder.flush();
       const store = saving?.store;
       const prompts = promptsOf(ctx.sessionManager, store?.id);
-      const undoable = store && lastRestore(ctx.sessionManager, store.id);
+      const undoable = store && lastRewind(ctx.sessionManager, store.id);
       if (prompts.length === 0 && !undoable)
         return refuse("no prompt to go back to yet");
       const choice = await openRewindBox(ctx.ui, pi.getThinkingLevel(), {

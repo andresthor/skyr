@@ -123,7 +123,10 @@ test("files and chat go back to the chosen prompt; your edits stay, and you and 
     "1 and mine",
     "2",
   ]);
-  expect(said).toContain("took back 2 files and the chat");
+  expect(said).toMatch(
+    /took back 2 files \((seed\.txt, a\.txt|a\.txt, seed\.txt)\) and the chat\. Kept as they are: /,
+  );
+  expect(said).toMatch(/To undo: \/rewind, first row$/);
   expect(said).toContain("b.txt (changed since, not by the agent)");
   expect(said).toContain("mine.txt");
 
@@ -284,7 +287,9 @@ test("the last rewind can be undone, and the model learns the files are back", a
     await box.shows("goes back");
     box.press(ENTER);
   });
-  expect(said).toContain("undid the last rewind of 1 file");
+  expect(said).toBe(
+    "rewind: undid the last rewind of 1 file (a.txt). To redo: /rewind, first row",
+  );
   expect(s.read("a.txt")).toBe("1");
   const sent = (await s.nextRequest()).join("\n");
   expect(sent).toContain("make a");

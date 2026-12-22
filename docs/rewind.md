@@ -12,9 +12,14 @@ press Enter there.
 
 Where what the model remembers no longer matches the files, it gets a note that names them.
 
-After a rewind of files, the list starts with a row that undoes it: every file returns to what the
-rewind replaced or removed, unless it changed again since. Undoing twice does the rewind again. The
-chat is not part of it.
+## Undoing a rewind
+
+Before a rewind changes any file, it saves all of them as they are and notes that in the session. If
+that fails, it changes nothing. So every rewind of files can be undone, also when Pi died in the
+middle of it: the first row of the list brings each file back to what it was, unless it changed
+again since. Undoing twice does the rewind again. The chat is not part of it.
+
+One line after each rewind says what went back, what was kept and why, and how to undo it.
 
 ## What goes back
 
@@ -29,9 +34,10 @@ A file goes back only if every change to it since the agent first touched it was
 - **It may have been moved in** from an ignored folder or from outside the repo, so it could be the
   only copy. A `bash` call that also removed an ignored file or folder keeps everything it wrote,
   because skyr can't tell what that held.
-- **It holds what a file that stays has lost,** a whole copy or a line of it, for example because the
-  agent renamed or split a file you had edited. If the agent removed such a file and no line of it
-  can be found, all of the agent's new files stay.
+- **It holds something of yours that would be in no changed file afterwards,** a whole copy or a line,
+  for example because the agent copied, renamed or split a file of yours. Where skyr can't tell, it
+  keeps the file. So if the agent removed a file you had edited and not all of it is found again, or
+  the file is over 4 MiB, the agent's new files from after your last edit of it stay.
 - **An edit of it was cut short,** so nobody can tell what it wrote.
 
 A file you edited before the agent did goes back to your version. Work by subagents and background
@@ -39,16 +45,17 @@ jobs counts as not the agent's, so it stays, unless it was done while a `bash` c
 
 ## What it can't tell or bring back
 
+Undoing the rewind brings back every file it took wrongly.
+
 - **Whatever is written while a `bash` call runs** counts as the agent's, whether you, a subagent, a
   background job or another program wrote it. The box lists files changed by commands under their
-  own heading, so check those; undoing the rewind brings them back. The same goes for a file you
+  own heading, so check those. The same goes for a file you
   save while another extension's dialog holds up a call that you then approve.
 - A file copied in from outside the repo looks like a new one, so it is removed, even if the
   original is gone by then. The same goes for one copied out of an ignored folder that is still there.
 - Ignored files, files outside the repo, commits, branches and the stash are never touched.
 - Lines of yours that the agent both moved to another file and changed go with that file, unless it
   removed yours altogether. So do files from a branch it merged with `--squash` and then deleted.
-  Undoing the rewind brings both back.
 - When a file can't be put back, for example in a read-only folder, that rewind deletes no file.
 - A deleted file comes back with default permissions; only the executable bit is saved.
 - Empty folders are not saved: one the agent removed stays gone, and one it made stays. A folder

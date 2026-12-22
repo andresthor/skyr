@@ -1,5 +1,6 @@
 // Who gets the blame for a change, given the order in which tools begin and end.
 import {
+  readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -8,8 +9,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import type { Stretch } from "../src/rewind/plan.js";
+import { planUndo, type Stretch } from "../src/rewind/plan.js";
 import { createRecorder, type RewindRecord } from "../src/rewind/recorder.js";
+import { restoreFiles } from "../src/rewind/restore.js";
 import { diff, gitRepo, opened, put, scratchDir } from "./rewind.js";
 
 async function recording(files: Record<string, string> = {}, sub = "") {
@@ -234,24 +236,103 @@ test("a command that moved in an older file, or got rid of an ignored one, can't
   ).toEqual([["moved.txt"], ["made"]]);
 });
 
-test("a rewind that wrote nothing is not recorded, so the one before it can still be undone", async () => {
-  const r = await recording();
-  await r.recorder.during(async () => ({ restored: [] }));
+/** A change of `a` from "2" to "1" as a rewind would make it, noting that it ran. */
+async function rewinding(r: Awaited<ReturnType<typeof recording>>) {
+  const [changes = []] = await (async () => {
+    const now = await r.store.take();
+    put(r.repo, { a: "1" });
+    const back = await r.store.take();
+    put(r.repo, { a: "2" });
+    return r.store.changes([[back, now]]);
+  })();
+  const files = changes.flatMap(({ path, before, after }) =>
+    before === "unseen" || after === "unseen" ? [] : [{ path, before, after }],
+  );
+  expect(files).toHaveLength(1);
+  let ran = false;
+  return {
+    files,
+    ran: () => ran,
+    restore: async () => {
+      ran = true;
+      put(r.repo, { a: "1" });
+      return { restored: ["a"] };
+    },
+  };
+}
+
+test("what a rewind is about to change is saved and recorded before it changes anything", async () => {
+  const r = await recording({ a: "2" });
+  const { files, restore } = await rewinding(r);
+  const seen: unknown[] = [];
+  await r.recorder.during(files, () => {
+    seen.push(...r.records);
+    return restore();
+  });
+  expect(seen).toMatchObject([{ type: "undo", files }]);
+  expect(await r.store.missing(files.map((f) => f.after?.oid ?? ""))).toEqual(
+    [],
+  );
+  expect(r.records.map(({ type }) => type)).toEqual(["undo", "restore"]);
+});
+
+test.each([
+  ["no snapshot can be taken", "take", () => Promise.reject(new Error("full"))],
+  ["a file's content is not in the store", "missing", async () => ["1"]],
+] as const)("when %s, there is no rewind", async (_name, method, fails) => {
+  const r = await recording({ a: "2" });
+  const { files, restore, ran } = await rewinding(r);
+  Object.assign(r.store, { [method]: fails });
+  await expect(r.recorder.during(files, restore)).rejects.toThrow();
+  expect(ran()).toBe(false);
   expect(r.records).toEqual([]);
 });
 
-test("a rewind after a failed snapshot is still recorded once snapshots work again", async () => {
+test("when the record can't be written, there is no rewind", async () => {
   const r = await recording({ a: "2" });
+  const { files, restore, ran } = await rewinding(r);
+  r.records.push = () => {
+    throw new Error("session gone");
+  };
+  await expect(r.recorder.during(files, restore)).rejects.toThrow("gone");
+  expect(ran()).toBe(false);
+});
+
+test("a rewind that dies halfway can be undone from what was recorded", async () => {
+  const r = await recording({ a: "2" });
+  const { files } = await rewinding(r);
+  await expect(
+    r.recorder.during(files, async () => {
+      put(r.repo, { a: "1" });
+      throw new Error("died");
+    }),
+  ).rejects.toThrow("died");
+  const [record] = r.records;
+  if (record?.type !== "undo") throw new Error("no record");
+  const plan = await planUndo(r.store, record, await r.store.take());
+  await restoreFiles(r.store, plan.back, r.repo);
+  expect(readFileSync(join(r.repo, "a"), "utf8")).toBe("2");
+});
+
+test("a rewind after a failed snapshot is saved once snapshots work again", async () => {
+  const r = await recording({ a: "2" });
+  const { files, restore } = await rewinding(r);
   const { take } = r.store;
   r.store.take = () => Promise.reject(new Error("too slow"));
   await r.recorder.point();
   r.store.take = take;
-  await r.recorder.during(async () => {
-    put(r.repo, { a: "1" });
-    return { restored: ["a"] };
-  });
+  await r.recorder.during(files, restore);
   expect(r.failures).toEqual([new Error("too slow")]);
-  expect(r.records).toMatchObject([
-    { type: "restore", stretch: { by: ["a"] } },
-  ]);
+  expect(r.records.map(({ type }) => type)).toEqual(["undo", "restore"]);
+});
+
+test("when the stash can't be read, what a command left may be from it", async () => {
+  const r = await recording();
+  r.store.stashed = () => Promise.reject(new Error("too big"));
+  await r.bash("run");
+  put(r.repo, { made: "1" });
+  await r.recorder.end("run", "done");
+  await r.recorder.flush();
+  expect(r.failures).toEqual([]);
+  expect(r.records).toMatchObject([{ stretch: { unclear: ["made"] } }]);
 });

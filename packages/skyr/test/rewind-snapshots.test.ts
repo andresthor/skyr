@@ -334,18 +334,37 @@ test("a repo's config can't have a command run as the remote of missing objects"
   expect(existsSync(ran)).toBe(true);
 });
 
-test("only small text is read back as text", async () => {
+test("only text that is not huge is read back, and a binary file as empty", async () => {
   const repo = gitRepo("rewind-repo-");
   const store = await opened(scratchDir("rewind-agent-"), repo);
   const a = await store.take();
-  put(repo, { text: "héé\n\n", binary: "a\0b", big: "x".repeat(300_000) });
+  put(repo, { text: "héé\n\n", binary: "a\0b", big: "x".repeat(5_000_000) });
   const changes = await changesBetween(store, a, await store.take());
   const oids = changes.flatMap(({ after }) =>
     after && after !== "unseen" ? [after.oid] : [],
   );
   expect(oids).toHaveLength(3);
   const texts = await store.texts([...oids, "1".repeat(40)]);
-  expect([...texts.values()]).toEqual(["héé\n\n"]);
+  expect([...texts.values()].sort()).toEqual(["", "héé\n\n"]);
+});
+
+test("a sparse clone that never fetched some folders opens without asking a remote", async () => {
+  const origin = gitRepo("rewind-origin-");
+  put(origin, { "a/x": "1", "b/.gitignore": "*.gen\n", "b/y": "1" });
+  git(origin, "add", ".");
+  git(origin, "commit", "-qm", "x");
+  git(origin, "config", "uploadpack.allowFilter", "true");
+  const clone = join(scratchDir("rewind-clone-"), "c");
+  git(
+    origin,
+    ...["clone", "-q", "--filter=blob:none", "--sparse"],
+    ...[`file://${origin}`, clone],
+  );
+  git(clone, "sparse-checkout", "set", "a");
+  const store = await opened(scratchDir("rewind-agent-"), clone);
+  const a = await store.take();
+  put(clone, { "a/x": "2" });
+  expect(await diff(store, a, await store.take())).toEqual(["~a/x"]);
 });
 
 test("a repo without a commit inside this one does not stop the saving", async () => {

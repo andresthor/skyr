@@ -1,8 +1,6 @@
 // What a rewind may take back. Each test plays a sequence on real files, then rewinds it.
 import {
   copyFileSync,
-  existsSync,
-  readFileSync,
   renameSync,
   rmSync,
   utimesSync,
@@ -10,87 +8,8 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import {
-  planRewind,
-  planUndo,
-  type RewindPlan,
-  type Stretch,
-} from "../src/rewind/plan.js";
-import { createRecorder } from "../src/rewind/recorder.js";
-import { restoreFiles } from "../src/rewind/restore.js";
-import { commitAll, git, gitRepo, opened, put, scratchDir } from "./rewind.js";
-
-/** A repo holding `files`, with the chosen point right after they were written. */
-async function session(
-  files: Record<string, string> = {},
-  prepare: (repo: string) => void = () => {},
-) {
-  const repo = gitRepo("rewind-repo-");
-  put(repo, files);
-  prepare(repo);
-  const store = await opened(scratchDir("rewind-agent-"), repo);
-  const start = await store.take();
-  const stretches: Stretch[] = [];
-  let undoable: Stretch | undefined;
-  const recorder = createRecorder(
-    store,
-    repo,
-    (record) => {
-      if (record.type === "point") return;
-      stretches.push(record.stretch);
-      if (record.type === "restore") undoable = record.stretch;
-    },
-    (cause) => {
-      throw cause;
-    },
-  );
-  const at = (path: string) => join(repo, path);
-  const restore = async (plan: RewindPlan) => {
-    const done = await recorder.during(() =>
-      restoreFiles(store, plan.back, repo),
-    );
-    return {
-      back: [...done.restored].sort(),
-      kept: [...plan.kept, ...done.kept].map(({ path }) => path).sort(),
-    };
-  };
-  const plan = async () => {
-    await recorder.flush();
-    return planRewind(store, start, stretches, await store.take());
-  };
-  return {
-    repo,
-    at,
-    store,
-    stretches,
-    plan,
-    /** The agent's edit tool writes these files; `meanwhile` is what you save as it does. */
-    async edits(
-      changed: Record<string, string>,
-      { how = "done" as "done" | "failed", meanwhile = {} } = {},
-    ) {
-      for (const path of Object.keys(changed))
-        await recorder.begin({ id: path, writes: { path }, nested: false });
-      put(repo, { ...changed, ...meanwhile });
-      for (const path of Object.keys(changed)) await recorder.end(path, how);
-      await recorder.flush();
-    },
-    /** The agent's shell runs `work`. */
-    async runs(work: () => void) {
-      await recorder.begin({ id: "run", writes: "command", nested: false });
-      work();
-      await recorder.end("run", "done");
-      await recorder.flush();
-    },
-    read: (path: string) =>
-      existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined,
-    rewind: async () => restore(await plan()),
-    async undo() {
-      if (!undoable) throw new Error("no rewind to undo");
-      return restore(await planUndo(store, undoable, await store.take()));
-    },
-  };
-}
+import { commitAll, git, put, scratchDir } from "./rewind.js";
+import { session } from "./rewind-play.js";
 
 test("the agent's files go back; the one you edited after it and the one only you edited stay and are named", async () => {
   const s = await session({ a: "1", b: "1", c: "1", mine: "1", idle: "1" });
@@ -414,11 +333,11 @@ test("the agent's copy of a file you edited stays when the original was then cha
   });
   await s.runs(() => copyFileSync(s.at("conf.bak"), s.at("again")));
   await s.runs(() => rmSync(s.at("conf")));
-  // `again` held it only for a while, so nothing of it goes with that file
   await s.edits({ other: "2", again: "3" });
+  // What `conf` held last is in no file, so `again` might be where it went
   expect(await s.rewind()).toEqual({
-    back: ["again", "other"],
-    kept: ["conf", "conf.bak"],
+    back: ["other"],
+    kept: ["again", "conf", "conf.bak"],
   });
   expect(s.read("conf.bak")).toBe("2 and mine");
 });
@@ -542,4 +461,16 @@ test("stashed work the agent applied stays, even once the stash is dropped", asy
   });
   await s.runs(() => git(s.repo, "stash", "drop", "-q"));
   expect(await s.rewind()).toEqual({ back: ["made"], kept: ["fresh", "wip"] });
+});
+
+test("removing a file someone else wrote to keeps only the new files that can hold it", async () => {
+  const s = await session();
+  await s.edits({ feature: "the feature", "dev.log": "started" });
+  put(s.repo, { "dev.log": "started\nserved a page" });
+  await s.edits({ later: "the rest" });
+  await s.runs(() => rmSync(s.at("dev.log")));
+  expect(await s.rewind()).toEqual({
+    back: ["feature"],
+    kept: ["later"],
+  });
 });

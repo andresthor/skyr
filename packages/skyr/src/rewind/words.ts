@@ -36,9 +36,14 @@ export function summaryOf(outcome: Outcome): string {
       : "rewind: went back in the chat";
   }
   const { scope, restored, kept } = outcome;
+  const names = restored.map((path) => clip(sanitize(path), 60));
+  const files =
+    names.length > 0
+      ? `${plural(names.length, "file")} (${listed(names, USER_FILES)})`
+      : "no files";
   const stays =
     kept.length > 0
-      ? `; left as they are: ${listed(
+      ? `. Kept as they are: ${listed(
           kept.map(
             ({ path, why }) =>
               `${clip(sanitize(path), 60)} (${oneLine(why, 100)})`,
@@ -46,10 +51,13 @@ export function summaryOf(outcome: Outcome): string {
           USER_FILES,
         )}`
       : "";
-  const files = plural(restored.length, "file");
+  const undo =
+    names.length > 0
+      ? `. To ${scope === "undo" ? "redo" : "undo"}: /rewind, first row`
+      : "";
   if (scope === "undo")
-    return `rewind: undid the last rewind of ${files}${stays}`;
-  return `rewind: took back ${files}${scope === "both" ? " and the chat" : ""}${stays}`;
+    return `rewind: undid the last rewind of ${files}${stays}${undo}`;
+  return `rewind: took back ${files}${scope === "both" ? " and the chat" : ""}${stays}${undo}`;
 }
 
 /** For the model; undefined when what it remembers still holds. */

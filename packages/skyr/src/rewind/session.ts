@@ -2,7 +2,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "../guards.js";
 import type { Stretch } from "./plan.js";
-import type { RewindRecord } from "./recorder.js";
+import type { RewindRecord, UndoRecord } from "./recorder.js";
 import type { Snapshot } from "./snapshots.js";
 
 export const ENTRY = "skyr-rewind";
@@ -46,6 +46,18 @@ const isStretch = (value: unknown): value is Stretch =>
   (value.by === "command" || isPaths(value.by)) &&
   (value.unclear === undefined || isPaths(value.unclear));
 
+const isState = (value: unknown) =>
+  value === null ||
+  (isRecord(value) &&
+    typeof value.mode === "string" &&
+    typeof value.oid === "string");
+
+const isReturn = (value: unknown) =>
+  isRecord(value) &&
+  typeof value.path === "string" &&
+  isState(value.before) &&
+  isState(value.after);
+
 /** The entry's file record, when it has one of a shape this version knows. */
 export function recordOf(entry: Entry | undefined): StoredRecord | undefined {
   if (entry?.type !== "custom" || entry.customType !== ENTRY) return undefined;
@@ -55,8 +67,12 @@ export function recordOf(entry: Entry | undefined): StoredRecord | undefined {
   const known =
     data.type === "point"
       ? isSnapshot(data.snapshot)
-      : (data.type === "work" || data.type === "restore") &&
-        isStretch(data.stretch);
+      : data.type === "undo"
+        ? isSnapshot(data.snapshot) &&
+          Array.isArray(data.files) &&
+          data.files.every(isReturn)
+        : (data.type === "work" || data.type === "restore") &&
+          isStretch(data.stretch);
   return known ? (data as unknown as StoredRecord) : undefined;
 }
 
@@ -113,21 +129,23 @@ export function promptsOf(
       since: entries
         .slice(start)
         .map(own)
-        .flatMap((r) => (r && r.type !== "point" ? [r.stretch] : [])),
+        .flatMap((r) =>
+          r?.type === "work" || r?.type === "restore" ? [r.stretch] : [],
+        ),
     };
   });
   return found;
 }
 
 /** The latest rewind of the files, on any branch of the chat, when `store` holds it. */
-export function lastRestore(
+export function lastRewind(
   session: Pick<Session, "getEntries">,
   store: string,
-): Stretch | undefined {
-  const restores = session
+): UndoRecord | undefined {
+  const rewinds = session
     .getEntries()
     .map(recordOf)
-    .flatMap((r) => (r?.type === "restore" ? [r] : []));
-  const last = restores.at(-1);
-  return last?.store === store ? last.stretch : undefined;
+    .flatMap((r) => (r?.type === "undo" ? [r] : []));
+  const last = rewinds.at(-1);
+  return last?.store === store ? last : undefined;
 }

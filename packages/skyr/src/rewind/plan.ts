@@ -2,12 +2,8 @@
  * Decides which files a rewind may take back. A file goes back only if every change to it since
  * the agent first touched it was the agent's; whatever is unclear is kept and named.
  */
-import {
-  findHolders,
-  type GoingFile,
-  oidOf,
-  type StayingFile,
-} from "./holders.js";
+import { findHolders, oidOf } from "./holders.js";
+import type { UndoRecord } from "./recorder.js";
 import { type FileReturn, type KeptFile, NOT_FIRST } from "./restore.js";
 import {
   type Sight,
@@ -89,10 +85,11 @@ interface Track {
   others?: string;
   /** Why nobody can tell what to go back to. */
   unclear?: string;
-  /** Contents it had that were the user's, or had the user's work in them. */
+  /** These four as in `ChangedFile`. */
   yours: string[];
-  /** The agent took it away, and nobody brought it back. */
   removed: boolean;
+  agentAt: number;
+  othersAt: number;
 }
 
 const ELSEWHERE = "it may have come from outside the saved files";
@@ -130,6 +127,8 @@ export async function planRewind(
         now: after,
         yours: [oidOf(before)].filter((oid) => oid !== undefined),
         removed: false,
+        agentAt: -1,
+        othersAt: -1,
       };
       tracks.set(path, track);
       track.now = after;
@@ -144,6 +143,8 @@ export async function planRewind(
             ? oidOf(before)
             : undefined;
       if (held !== undefined) track.yours.push(held);
+      if (byAgent) track.agentAt = i;
+      if (!byAgent || uncertain) track.othersAt = i;
       if (byAgent) {
         if (track.found === undefined) track.found = before;
         if (work.by === "command") track.byCommand = true;
@@ -170,14 +171,12 @@ export async function planRewind(
           unsaved.add(path);
   }
 
-  const stays: StayingFile[] = [];
-  const goes: GoingFile[] = [];
-  for (const [path, { found: agents, ...track }] of tracks)
-    if (agents === undefined || track.others || track.unclear)
-      stays.push({ path, ...track, touched: agents !== undefined });
-    else if (!sameState(agents, track.now))
-      goes.push({ path, ...track, found: agents });
-  for (const [path, from] of await findHolders(store, stays, goes)) {
+  const files = [...tracks].map(([path, { found: agents, ...track }]) => {
+    const stays =
+      agents === undefined || track.others !== undefined || track.unclear;
+    return { path, ...track, ...(stays ? {} : { back: agents }) };
+  });
+  for (const [path, from] of await findHolders(store, files)) {
     const track = tracks.get(path);
     if (track) track.unclear = `it may hold what was in ${from}`;
   }
@@ -213,34 +212,34 @@ export async function planRewind(
 }
 
 /**
- * Plans the way back over a restore: each file it wrote returns to what it replaced, unless it
- * changed again by `now`, whoever did that.
+ * Plans the way back over a rewind, from what was recorded before it: each file it changed returns
+ * to what it was, unless it changed again by `now`, whoever did that.
  */
 export async function planUndo(
   store: Pick<SnapshotStore, "changes">,
-  { from, to, by }: Stretch,
+  { snapshot, files }: Pick<UndoRecord, "snapshot" | "files">,
   now: Snapshot,
 ): Promise<RewindPlan> {
-  const [undone = [], since = []] = await store.changes([
-    [to, from],
-    [to, now],
-  ]);
-  const changed = new Set(since.map(({ path }) => path));
+  const [changes = []] = await store.changes([[snapshot, now]]);
+  const current = new Map(changes.map(({ path, after }) => [path, after]));
   const plan: RewindPlan = { back: [], kept: [] };
   /** A file that would have come back stays away, so its content may only be under another name. */
   let stuck = false;
-  for (const { path, before: left, after: earlier } of undone) {
-    if (by === "command" || !by.includes(path)) continue;
-    const why = changed.has(path)
-      ? "changed since that rewind"
-      : left === "unseen" || earlier === "unseen"
-        ? NOT_SEEN
-        : undefined;
-    if (why !== undefined) {
+  for (const { path, before: rewound, after: earlier } of files) {
+    const at = current.has(path) ? (current.get(path) ?? null) : earlier;
+    if (sameState(at, earlier)) continue;
+    if (sameState(at, rewound))
+      plan.back.push({
+        path,
+        before: earlier,
+        after: rewound,
+        byCommand: false,
+      });
+    else {
+      const why = at === "unseen" ? NOT_SEEN : "changed since that rewind";
       plan.kept.push({ path, why });
       if (earlier !== null) stuck = true;
-    } else if (left !== "unseen" && earlier !== "unseen")
-      plan.back.push({ path, before: earlier, after: left, byCommand: false });
+    }
   }
   if (!stuck) return plan;
   const deletes = plan.back.filter(({ before }) => before === null);

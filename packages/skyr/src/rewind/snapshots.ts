@@ -28,7 +28,7 @@ import { errnoOf } from "../errno.js";
 /** How long new sessions join a store, and how long an unused one is kept. */
 const STORE_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
 const TAKE_LIMIT_MS = 5_000;
-const TEXT_LIMIT = 256 * 1024;
+const TEXT_LIMIT = 4 * 1024 * 1024;
 const UNFINISHED_AGE_MS = 60 * 60 * 1000;
 /** How long a repo whose first look took too long is left alone. */
 const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -103,10 +103,10 @@ export interface SnapshotStore {
   /** Which of `oids` the store does not hold. */
   missing(oids: readonly string[]): Promise<string[]>;
   blob(oid: string): Promise<Buffer>;
-  /** The contents of `oids`, without those that are binary, over 256 KiB or not in the store. */
+  /** The contents of `oids`, empty for a binary one, without those over 4 MiB or not in the store. */
   texts(oids: readonly string[]): Promise<Map<string, string>>;
-  /** Blob ids of every file version in the repo's stashes. */
-  stashed(): Promise<Set<string>>;
+  /** Every file version in the repo's stashes, with its text as `texts` would give it. */
+  stashed(): Promise<{ path: string; oid: string; text?: string }[]>;
   /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
   hides(snapshot: Snapshot, path: string): Promise<boolean>;
   /** Stops whatever git is doing and leaves one index behind for the next session. */
@@ -168,19 +168,22 @@ const textOf = ({ stdout }: { stdout: Buffer }) => stdout.toString().trim();
 /** The records of git's `-z` output. */
 const records = (out: Buffer) => out.toString().split("\0").filter(Boolean);
 
-/** In the user's repo: what it tracks although ignored. A repo's own config may name a monitor to run. */
-const LIST_TRACKED_IGNORED = [
-  ...["-c", "core.fsmonitor=false", "ls-files", "--cached", "--ignored"],
-  ...["--exclude-standard", "-z"],
+/** In the user's repo; its config may name a monitor to run. */
+const LIST_TRACKED = [
+  ...["-c", "core.fsmonitor=false", "ls-files", "--cached", "-t", "-z"],
 ];
 
 const LIST_STASHES = [
   ...["-c", "log.showSignature=false", "stash", "list", "--format=%H"],
 ];
 
+const LIST_STASH_PARENTS = [
+  ...["-c", "log.showSignature=false", "stash", "list", "--format=%H %P"],
+];
+
 const RAW_STASHES = [
   ...["-c", "log.showSignature=false", "stash", "list", "--raw", "--no-abbrev"],
-  ...["--no-renames", "--format=%P"],
+  ...["--no-renames", "-z", "--format="],
 ];
 
 const LIST_KNOWN_IGNORED = [
@@ -238,7 +241,18 @@ async function readRepo(cwd: string, signal: AbortSignal) {
     isAbsolute(global) ? await readOr(global, "") : "",
     await readOr(exclude, ""),
   ].join("\n");
-  const listed = await git(LIST_TRACKED_IGNORED, { cwd: top, signal });
+  // Not `ls-files --ignored`: it wants the `.gitignore` of folders a sparse clone never fetched
+  const tracked = records(
+    (await git(LIST_TRACKED, { cwd: top, signal })).stdout,
+  );
+  const listed = await git(["check-ignore", "--no-index", "--stdin", "-z"], {
+    cwd: top,
+    signal,
+    accept: [1],
+    input: joined(
+      tracked.filter((entry) => !entry.startsWith("S ")).map((e) => e.slice(2)),
+    ),
+  });
   return {
     root: await realpath(top),
     excludes,
@@ -538,9 +552,9 @@ export async function openSnapshots(
   const blob = async (oid: string) =>
     (await run(["cat-file", "blob", oid])).stdout;
 
-  const sizes = async (oids: readonly string[]) =>
+  const sizes = async (oids: readonly string[], read: typeof run = run) =>
     (
-      await run(["cat-file", "--batch-check"], {
+      await read(["cat-file", "--batch-check"], {
         input: oids.map((oid) => `${oid}\n`).join(""),
       })
     ).stdout
@@ -549,11 +563,11 @@ export async function openSnapshots(
       .split("\n")
       .map((line) => line.split(" "));
 
-  async function texts(oids: readonly string[]) {
-    const small = (await sizes(oids)).filter(
+  async function texts(oids: readonly string[], read: typeof run = run) {
+    const small = (await sizes(oids, read)).filter(
       ([, type, size]) => type === "blob" && Number(size) <= TEXT_LIMIT,
     );
-    const { stdout } = await run(["cat-file", "--batch"], {
+    const { stdout } = await read(["cat-file", "--batch"], {
       input: small.map(([oid]) => `${oid}\n`).join(""),
     });
     const found = new Map<string, string>();
@@ -561,37 +575,56 @@ export async function openSnapshots(
     for (const [oid = "", , size] of small) {
       const start = stdout.indexOf("\n", at) + 1;
       const content = stdout.subarray(start, start + Number(size));
-      if (!content.includes(0)) found.set(oid, content.toString());
+      found.set(oid, content.includes(0) ? "" : content.toString());
       at = start + Number(size) + 1;
     }
     return found;
   }
 
-  async function stashed() {
+  type Stashed = Awaited<ReturnType<SnapshotStore["stashed"]>>;
+  let stash: { commits: string; files: Promise<Stashed> } | undefined;
+  async function stashed(): Promise<Stashed> {
     const signal = AbortSignal.any([
       closing.signal,
       AbortSignal.timeout(TAKE_LIMIT_MS),
     ]);
-    const raw = (await git(RAW_STASHES, { cwd: root, signal })).stdout;
-    const text = raw.toString();
+    const read: typeof run = (args, call = {}) =>
+      git(args, { ...call, cwd: root, signal });
+    const commits = textOf(await read(LIST_STASH_PARENTS));
+    // Kept also when it failed: a stash too big to read once would hold up every command
+    if (stash?.commits !== commits)
+      stash = { commits, files: readStashes(commits.split("\n"), read) };
+    return stash.files;
+  }
+
+  async function readStashes(
+    commits: readonly string[],
+    read: typeof run,
+  ): Promise<Stashed> {
+    const listed: Buffer[] = [];
+    if (commits[0]) listed.push((await read(RAW_STASHES)).stdout);
     // The third parent, where a stash has one, is a commit of its untracked files alone
-    const untracked = [
-      ...text.matchAll(/^[0-9a-f]{40,} [0-9a-f]{40,} ([0-9a-f]{40,})$/gm),
-    ].map(([, commit]) => `${commit}\n`);
-    const listed =
-      untracked.length === 0
-        ? ""
-        : (
-            await git(["diff-tree", "--stdin", "--root", "-r", "--raw"], {
-              cwd: root,
-              signal,
-              input: untracked.join(""),
-            })
-          ).stdout.toString();
-    const versions = `${text}\n${listed}`.matchAll(
-      /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]{40}) /gm,
-    );
-    return new Set([...versions].map(([, oid = ""]) => oid));
+    const untracked = commits.flatMap((line) => line.split(" ").slice(3));
+    if (untracked.length > 0)
+      listed.push(
+        (
+          await read(["diff-tree", "--stdin", "--root", "-r", "--raw", "-z"], {
+            input: untracked.map((commit) => `${commit}\n`).join(""),
+          })
+        ).stdout,
+      );
+    const files: { path: string; oid: string }[] = [];
+    const fields = listed.flatMap(records);
+    for (const [i, field] of fields.entries()) {
+      const oid = /:\d+ \d+ [0-9a-f]+ ([0-9a-f]{40}) [A-Z]$/.exec(field)?.[1];
+      const path = fields[i + 1];
+      if (oid && path !== undefined) files.push({ path, oid });
+    }
+    const found = await texts([...new Set(files.map(({ oid }) => oid))], read);
+    return files.map((file) => {
+      const text = found.get(file.oid);
+      return { ...file, ...(text === undefined ? {} : { text }) };
+    });
   }
 
   const hiddenLists = new Map<string, Promise<Set<string>>>();
@@ -667,7 +700,7 @@ export async function openSnapshots(
       );
     },
     blob,
-    texts,
+    texts: (oids) => texts(oids),
     stashed,
     hides,
     async close() {

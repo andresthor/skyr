@@ -1,7 +1,7 @@
 // Reading the records back: which prompt a point belongs to, and what a stored shape must look like.
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, test } from "vitest";
-import { ENTRY, lastRestore, promptsOf } from "../src/rewind/session.js";
+import { ENTRY, lastRewind, promptsOf } from "../src/rewind/session.js";
 import { scratchDir } from "./rewind.js";
 
 const at = (n: number) => ({ at: n, tree: `t${n}`, hidden: "h", head: "" });
@@ -124,13 +124,18 @@ test("records of another store, or of a shape this version does not know, count 
   ]);
 });
 
-test("the last rewind is the newest one, unless it was of another store's files", () => {
+test("the last rewind is the newest one, unless it was of another store's files or not readable", () => {
   const s = session();
-  expect(lastRestore(s.manager, "s")).toBeUndefined();
+  const undo = (n: number, store = "s", files: unknown = []) =>
+    s.record({ v: 1, store, type: "undo", snapshot: at(n), files });
+  expect(lastRewind(s.manager, "s")).toBeUndefined();
+  undo(1);
   s.work(1, "restore");
+  undo(3);
   s.work(3, "restore");
   s.work(5);
-  expect(lastRestore(s.manager, "s")?.from.at).toBe(3);
-  s.work(7, "restore", "other");
-  expect(lastRestore(s.manager, "s")).toBeUndefined();
+  undo(6, "s", [{ path: "a", before: "x", after: null }]);
+  expect(lastRewind(s.manager, "s")?.snapshot.at).toBe(3);
+  undo(7, "other");
+  expect(lastRewind(s.manager, "s")).toBeUndefined();
 });

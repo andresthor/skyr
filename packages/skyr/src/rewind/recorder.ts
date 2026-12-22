@@ -6,12 +6,27 @@
 import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { oidOf } from "./holders.js";
+import { oidOf, tellingLines } from "./holders.js";
 import type { Stretch } from "./plan.js";
-import { type Snapshot, type SnapshotStore, sameState } from "./snapshots.js";
+import type { FileReturn } from "./restore.js";
+import {
+  type FileChange,
+  type Sight,
+  type Snapshot,
+  type SnapshotStore,
+  sameState,
+} from "./snapshots.js";
+
+/** What a rewind is about to change, from right before it. */
+export interface UndoRecord {
+  type: "undo";
+  snapshot: Snapshot;
+  files: readonly FileReturn[];
+}
 
 export type RewindRecord =
   | { type: "point"; snapshot: Snapshot }
+  | UndoRecord
   /** `restore` is a rewind's own writing: as much the agent's as its work, but not a prompt's. */
   | { type: "work" | "restore"; stretch: Stretch };
 
@@ -36,10 +51,12 @@ export interface Recorder {
   /** Hands over the work recorded so far; between turns, so no entry lands among tool results. */
   flush(): Promise<void>;
   /**
-   * Runs `restore` and records it, so a later rewind knows these changes were not the user's.
-   * Throws what `restore` throws, and runs it even when nothing can be recorded any more.
+   * Runs `restore`, which is about to take `files` back. First it saves them as they are and
+   * records that, so the restore can be undone even if Pi dies halfway; throws without running
+   * `restore` when that fails. Throws what `restore` throws.
    */
   during<T extends { restored: string[] }>(
+    files: readonly FileReturn[],
     restore: () => Promise<T>,
   ): Promise<T>;
 }
@@ -60,6 +77,32 @@ async function inRoot(
 
 const wroteOf = (by: Stretch["by"]) => (by === "command" ? [] : by);
 
+/** The files of `changes` that hold, or may, something of a stash that they did not before. */
+async function outOfStash(
+  store: SnapshotStore,
+  changes: readonly FileChange[],
+): Promise<string[]> {
+  const stashed = await store.stashed().catch(() => undefined);
+  if (!stashed) return changes.map(({ path }) => path);
+  if (stashed.length === 0) return [];
+  const oids = changes.flatMap((c) => [oidOf(c.before), oidOf(c.after)]);
+  const texts = await store.texts(oids.filter((oid) => oid !== undefined));
+  const linesOf = (at: Sight) => tellingLines(texts.get(oidOf(at) ?? "") ?? "");
+  return changes
+    .filter(({ path, before, after }) => {
+      const had = new Set(linesOf(before));
+      const added = new Set(linesOf(after).filter((line) => !had.has(line)));
+      return stashed.some(
+        (file) =>
+          file.oid === oidOf(after) ||
+          // Merged into a newer version, or changed again by the same command
+          (file.path === path &&
+            tellingLines(file.text ?? "").some((line) => added.has(line))),
+      );
+    })
+    .map(({ path }) => path);
+}
+
 /**
  * The files a command left that hold what it did not write itself: moved in from an ignored
  * folder or from outside the repo, or taken out of a stash. A rename within the saved files is
@@ -78,16 +121,15 @@ async function notItsOwn(
   );
   if (left.length === 0) return [];
   if (await store.lostHidden(from, to)) return left.map(({ path }) => path);
-  const stashed = await store.stashed();
-  const found: string[] = [];
-  for (const { path, before, after } of left) {
+  const found = await outOfStash(store, left);
+  for (const { path, before } of left) {
     const stats = await lstat(join(store.root, path)).catch(() => undefined);
     // A move keeps both times; an edit in place keeps only the birth time, 0 where unknown
     const older =
       !stats ||
       stats.mtimeMs < from.at ||
       (before === null && stats.birthtimeMs > 0 && stats.birthtimeMs < from.at);
-    if (older || stashed.has(oidOf(after) ?? "")) found.push(path);
+    if (older && !found.includes(path)) found.push(path);
   }
   return found;
 }
@@ -197,26 +239,24 @@ export function createRecorder(
         if (!editsOpen()) await mark(true);
       }),
     flush: () => inTurn(async () => handOver()),
-    during(restore) {
+    during(files, restore) {
       const run = queue.then(async () => {
-        try {
-          if (!dead) handOver();
-        } catch (error: unknown) {
-          stop(error);
-        }
-        // Also after a failure: without its record this rewind could not be undone
-        const from = await store.take().catch(stop);
+        if (!dead) handOver();
+        const from = await store.take();
+        const replaced = files.flatMap(({ after }) =>
+          after ? [after.oid] : [],
+        );
+        if ((await store.missing(replaced)).length > 0)
+          throw new Error("the files as they are now could not be saved");
+        save({ type: "undo", snapshot: from, files });
         const done = await restore();
-        if (from && done.restored.length > 0)
-          await store
-            .take()
-            .then((to) =>
-              save({
-                type: "restore",
-                stretch: { from, to, by: done.restored },
-              }),
-            )
-            .catch(stop);
+        // Without this record a later rewind takes these changes for the user's, and keeps them
+        await store
+          .take()
+          .then((to) =>
+            save({ type: "restore", stretch: { from, to, by: done.restored } }),
+          )
+          .catch(stop);
         return done;
       });
       queue = run.then(

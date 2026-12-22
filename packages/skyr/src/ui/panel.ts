@@ -56,12 +56,37 @@ const MIN_ROWS = 3;
 const SCROLL_RANK = 0;
 const CLOSE_RANK = Number.POSITIVE_INFINITY;
 
+let opened = 0;
+
+/**
+ * Whether a panel is open. The user opens one beside the agent's work, so unlike Pi's other
+ * prompts it is no wait of the agent's on them; Pi's `ui_prompt_start` does not say which it is.
+ * A question the agent asks while one is open is missed: Pi reports nested prompts as one.
+ */
+export const panelOpen = () => opened > 0;
+
 /**
  * Opens a box in the editor slot; settles when it closes, rejects with what a draw or a key
  * threw. `rule` is the thinking level whose colour the rule rows take. A reload or
  * session switch closes it too.
  */
 export async function openPanel(
+  ui: Pick<ExtensionContext["ui"], "custom">,
+  frame: {
+    title: string;
+    rule: Parameters<Theme["getThinkingBorderColor"]>[0];
+  },
+  build: (panel: Panel) => PanelContent,
+): Promise<void> {
+  opened += 1;
+  try {
+    await show(ui, frame, build);
+  } finally {
+    opened -= 1;
+  }
+}
+
+async function show(
   ui: Pick<ExtensionContext["ui"], "custom">,
   frame: {
     title: string;

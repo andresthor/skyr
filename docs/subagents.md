@@ -64,7 +64,9 @@ pane narrows. It draws as many rows as the pane has room for and scrolls with �
 line marks the side where rows are hidden); under 12 terminal rows or 44 columns it stays a pulse,
 and `alt+a`, `alt+s`, `/subagents` and `/shells` list in a notice instead. With the bar open and the prompt empty, ↑ and ↓ (Pi's `tui.select.up`
 and `tui.select.down`) move a highlight through the rows, and Esc (`app.interrupt`) closes the bar
-when the agent is idle and still interrupts when something is. Pi's idle check does not see a
+when the agent is idle and still interrupts when something is. Enter (`tui.input.submit`) on a
+highlighted row [looks inside it](#looking-inside); with no highlight or a draft in the box it is
+Pi's as usual. Pi's idle check does not see a
 running `!` command, so then Esc closes the bar first and a second Esc stops it; with a `!ls`
 draft in the box and the bar open, the first Esc closes the bar instead of leaving bash mode. A
 rebinding of those ids moves the keys, and a key the editor shares with them is the bar's while it
@@ -75,26 +77,6 @@ rpc clients and print mode get none, and there `/subagents` and `/shells` list i
 delivered message shows one record per subagent, with the first lines of its answer under it, or
 why it gave none; expand it to read the rest. A background subagent's token usage is in the delivered message, not in the
 footer.
-
-### Writing to a running subagent
-
-When the plan changes for work already running, the model writes to it with `tell_subagents`
-(`to`: one or more ids, `message`), and you write with `/subagents tell <slot|id> <text>`. A
-subagent reads the message before its next model call; one that arrives as it is finishing starts
-one more turn, and that turn's answer is the run's. Neither waits for the reading, which can take as
-long as the subagent's current command. Each id gets one of:
-
-- **landed**: the subagent's session took the message.
-- **waiting**: a writer still queued behind another; it gets the message when it starts.
-- **unconfirmed**: nothing came back within 3 s, as while it is still starting. It may yet read it.
-- **finished**: it ended before taking the message. A task with `continue: <id>` can give it more
-  work, when its session was saved.
-
-The answer then has one note per message after its block: who wrote it, the text, and whether it was
-read before the run ended; a `/reload` or a quit that stops the run drops those notes. A message
-reported landed is read unless the run fails or is stopped. An id is matched as `/subagents stop`
-matches it; one that names no subagent of this session fails the call and sends nothing. Only
-subagents this session started can be reached, and they cannot write to each other.
 
 The model reads each answer inside a `<subagent-answer>` block, foreground or delivered, whose
 attributes carry the run's status, tokens and 8-char `id`; the subagent's own text can't open or
@@ -118,6 +100,40 @@ hard kill before then loses answers that had already ended; their child session 
 disk.
 
 `packages/skyr/examples/agents/` has three to copy: `scout`, `reviewer` and `web-researcher`.
+
+### Writing to a running subagent
+
+When the plan changes for work already running, the model writes to it with `tell_subagents`
+(`to`: one or more ids, `message`), and you write with `/subagents tell <slot|id> <text>`. A
+subagent reads the message before its next model call; one that arrives as it is finishing starts
+one more turn, and that turn's answer is the run's. Neither waits for the reading, which can take as
+long as the subagent's current command. Each id gets one of:
+
+- **landed**: the subagent's session took the message.
+- **waiting**: a writer still queued behind another; it gets the message when it starts.
+- **unconfirmed**: nothing came back within 10 s, as while it is still starting. It may yet read it.
+- **finished**: it ended before taking the message. A task with `continue: <id>` can give it more
+  work, when its session was saved.
+
+The answer then has one note per message after its block: who wrote it, the text, and whether it was
+read before the run ended; a `/reload` or a quit that stops the run drops those notes. A message
+reported landed is read unless the run fails or is stopped. An id is matched as `/subagents stop`
+matches it; one that names no subagent of this session fails the call and sends nothing. Only
+subagents this session started can be reached, and they cannot write to each other.
+
+### Looking inside
+
+Enter on a highlighted row opens a box in the input's place, titled with the row's label and how it
+stands, and closed with Esc or Enter; it never interrupts anything. A subagent's box shows its
+prompt, then its steps from its session file: each tool call with its mark (running, done, failed,
+stopped) and what it acts on, and its texts, a line each. Pi writes that file with the child's first
+reply, so until then the box says `starting`; with `--no-session` nothing is saved and it says so.
+
+A background shell's box shows the end of its log ([background shells](background-shells.md)). The
+box opens at the end and follows new lines; scroll up (↑↓ and the page keys) and it holds as it was
+until you return to the end. It reads at most the last 2 MiB of a session and 64 KiB of a log, and a
+row that ends while its box is open stays readable there, its title saying how it ended. Failed rows
+the bar still lists open too.
 
 ### Extensions in subagents
 

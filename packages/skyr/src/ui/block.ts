@@ -21,6 +21,7 @@ const DID: Readonly<Record<string, (n: number) => string>> = {
   search: (n) => `searched the web${n === 1 ? "" : ` ${n} times`}`,
   fetch: (n) => `fetched ${plural(n, "page")}`,
   agent: (n) => `ran ${plural(n, "agent")}`,
+  tell: (n) => `told ${plural(n, "agent")}`,
   advise: () => "asked the advisor",
   ask: () => "asked you",
   stop: (n) => `stopped ${plural(n, "run")}`,

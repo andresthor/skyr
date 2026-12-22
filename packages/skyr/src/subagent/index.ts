@@ -30,6 +30,7 @@ import type { Steps } from "../ui/steps.js";
 import { sanitize, sanitizeBlock } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
+import { runLook } from "./look.js";
 import {
   answersOf,
   movedText,
@@ -317,6 +318,12 @@ export function registerSubagent(
         for (const off of offs) off();
       };
     },
+    look: (row) =>
+      runLook(row, {
+        live: () => store.get(row.id),
+        ended: () => runs.outcomeOf(row.id),
+        session: () => runs.sessionOf(row.id),
+      }),
   });
 
   pi.registerTool({

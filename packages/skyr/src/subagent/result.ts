@@ -232,7 +232,7 @@ const TOLD = {
   waiting:
     "waiting; it is queued behind another writer and gets the message when it starts",
   unconfirmed:
-    "unconfirmed; it is running but has not said it took the message, so do not count on it",
+    "unconfirmed; it has not said it took the message, perhaps because it is still starting. It may yet read it, but do not count on that",
   finished: "finished; it ended before taking the message",
 } as const satisfies Record<Told["outcome"], string>;
 

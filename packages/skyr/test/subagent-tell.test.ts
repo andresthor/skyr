@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { tellRow } from "../src/subagent/view.js";
 import {
   childIds,
   expectInert,
@@ -191,7 +192,7 @@ test("a subagent still starting is unconfirmed, never landed, and gets the messa
 
   await parent.session.prompt("go");
   expect(resultOf(parent)).toContain(
-    "unconfirmed; it is running but has not said it took the message",
+    "unconfirmed; it has not said it took the message",
   );
   expect(resultOf(parent)).not.toContain("landed");
   ready();
@@ -275,6 +276,23 @@ test("the user writes to a subagent by slot and by id, spacing kept, and the ans
     'The user sent this subagent a message while it was at work; it read it before it ended: "by  slot"',
   );
   expect(answer).toContain('"by id"');
+});
+
+test("a settled call never reads as still running, whatever became of each message", () => {
+  const head = (...outcomes: string[]) =>
+    tellRow({
+      args: { to: ["a"], message: "m" },
+      settled: {
+        content: [],
+        details: outcomes.map((outcome) => ({ id: "a", label: "a", outcome })),
+      },
+    } as never).head;
+  expect(head("landed").mark).toBe("done");
+  expect(head("waiting").mark).toBe("done");
+  expect(head("landed", "waiting").mark).toBe("done");
+  expect(head("unconfirmed").mark).toBe("mixed");
+  expect(head("finished").mark).toBe("failed");
+  expect(head("landed", "finished")).toMatchObject({ mark: "mixed", count: 2 });
 });
 
 test("a row with a hostile message fits 20 columns, and its whole message shows expanded", async () => {

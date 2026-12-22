@@ -27,6 +27,10 @@ is not lost to a timeout or a wait: it can keep running, and the model is told w
   <id|slot|$slot|all>` stops them (a bare number is a slot, as on agents); the model is told, without a new turn. Running jobs also show in the
   bar above the editor (see [Subagents](subagents.md); Pi's terminal UI only), and in an ACP client's task list,
   where a moved call's card points to its job's task instead of showing an exit code.
+- **Looking inside.** With a job's row highlighted in the bar, Enter opens the end of its log in a
+  box ([how the box works](subagents.md#looking-inside)). Lines are cut to the pane, colours and other
+  terminal sequences are dropped, and of a progress line redrawn with carriage returns the last
+  state shows.
 - **Messages.** A job's end arrives when the session is idle and starts a turn, unless you stopped
   the last one with Esc: then it is shown, and the model reads it with your next prompt. It gives
   the exit code or how the job was stopped, the last lines of output and the log path. After a `/compact` the model is

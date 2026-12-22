@@ -233,7 +233,7 @@ const TOLD_FACT = {
 const TOLD_MARK = {
   landed: "done",
   waiting: "queued",
-  unconfirmed: "queued",
+  unconfirmed: "mixed",
   finished: "failed",
 } as const satisfies Record<Told["outcome"], Mark>;
 
@@ -292,14 +292,20 @@ export function tellRow({
     handle: sanitize(id.slice(0, 8)),
   });
   const [only] = told;
+  // The call is over, even where a writer still waits
+  const marks = new Set(
+    told.map(({ outcome }) =>
+      outcome === "waiting" ? "done" : TOLD_MARK[outcome],
+    ),
+  );
+  const [first] = marks;
+  const mark = marks.size === 1 && first ? first : "mixed";
   if (told.length === 1 && only)
-    return { head: { ...record(only), verb: "tell" }, ...rail };
-  const marks = new Set(told.map(({ outcome }) => TOLD_MARK[outcome]));
-  const [mark] = marks;
+    return { head: { ...record(only), verb: "tell", mark }, ...rail };
   return {
     head: {
       ...head,
-      mark: marks.size === 1 && mark ? mark : "mixed",
+      mark,
       subject: [plural(told.length, "lane")],
       count: told.length,
       facts: [],

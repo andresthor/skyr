@@ -508,6 +508,7 @@ async function called(
   api: string,
   appendUsage?: ExtensionAPI["appendUsage"],
   baseUrl = "https://api.anthropic.com",
+  thinkingLevelMap?: Record<string, string | null>,
 ) {
   const reply = {
     ...fauxAssistantMessage("yes"),
@@ -521,7 +522,7 @@ async function called(
     },
   );
   const ctx = {
-    model: { api, baseUrl },
+    model: { api, baseUrl, thinkingLevelMap },
     modelRegistry: { streamSimple },
     sessionManager: { getSessionId: () => "s1" },
   } as unknown as ExtensionContext;
@@ -540,6 +541,7 @@ async function called(
       kind: "btw",
       messages: [],
       thinking: "off",
+      maxTokens: 4_000,
       signal: new AbortController().signal,
       onText: () => {},
     },
@@ -568,6 +570,13 @@ test("an anthropic-messages gateway without threads gets the chat's id, which ro
     "https://api.fireworks.ai/inference",
   );
   expect(options).toMatchObject({ sessionId: "s1" });
+});
+
+test("on a model that always reasons, off asks for the least, and the reply is capped", async () => {
+  const { options } = await called("anthropic-messages", undefined, undefined, {
+    off: null,
+  });
+  expect(options).toMatchObject({ reasoning: "minimal", maxTokens: 4_000 });
 });
 
 test("a side call carries the user's request settings, as the chat's requests do", async () => {

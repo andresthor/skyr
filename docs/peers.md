@@ -5,7 +5,8 @@ names the other live sessions, with their folder, whether they are busy, and whe
 accept, hold or refuse peer messages; `send_peer` queues a message for one of them, by name or by
 the session id `list_peers` shows: the last 8 characters, since Pi's session ids start with the
 time and sessions started together share their start. A session's name is its `/name`, else its
-folder and the last four characters of its session id.
+folder and the last four characters of its session id. A session named later still takes messages
+sent to that folder name, unless another session has it as its given name.
 
 A message from a peer reaches the model as a message from another agent, never as yours. It
 names the sender and says it carries none of your authority. Only sessions running in a terminal

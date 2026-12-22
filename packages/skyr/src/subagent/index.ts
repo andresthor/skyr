@@ -89,7 +89,7 @@ const TellParams = Type.Object(
     to: Type.Array(Type.String(), {
       minItems: 1,
       description:
-        "Ids (8 chars) of the subagents; all of them get the same message",
+        "Ids (8 chars) of the subagents. All of them get the same message: tell them different things in separate calls",
     }),
     message: Type.String({
       minLength: 1,

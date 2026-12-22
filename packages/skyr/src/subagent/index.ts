@@ -30,6 +30,7 @@ import type { Steps } from "../ui/steps.js";
 import { sanitize } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
+import { runLook } from "./look.js";
 import { answersOf, movedText, resultText, startedText } from "./result.js";
 import { createRuns, MESSAGE_TYPE, Task } from "./runs.js";
 import { isRun, labelOf, type RunSnapshot, taskOf } from "./store.js";
@@ -289,6 +290,12 @@ export function registerSubagent(
         for (const off of offs) off();
       };
     },
+    look: (row) =>
+      runLook(row, {
+        live: () => store.get(row.id),
+        ended: () => runs.outcomeOf(row.id),
+        session: () => runs.sessionOf(row.id),
+      }),
   });
 
   pi.registerTool({

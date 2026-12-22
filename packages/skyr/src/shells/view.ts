@@ -1,15 +1,68 @@
 /**
- * The jobs as rows: a bar row for each running, lingering or failed job, and the `/shells` listing.
- * Strings are sanitized but not cut to a width; the caller fits them to its surface.
+ * The jobs as rows: a bar row for each running, lingering or failed job, the `/shells` listing,
+ * and what an opened bar row shows. Strings are sanitized; only the last is cut to a width.
  */
-import type { BarRow } from "../chrome/bar.js";
+import type { BarRow, Look } from "../chrome/bar.js";
 import { MOVED_WHY, type MovedBy } from "../front.js";
+import { type Tail, tailReader } from "../tail.js";
 import { glyphsOf, type Mark, tierOf } from "../ui/caps.js";
+import { fitToWidth } from "../ui/fit.js";
 import { formatDuration, formatElapsed } from "../ui/format.js";
+import { styled, type Token } from "../ui/palette.js";
 import type { Fact } from "../ui/record.js";
 import type { Row } from "../ui/row.js";
-import { sanitize } from "../ui/text.js";
+import { sanitize, sanitizeBlock } from "../ui/text.js";
 import { active, type ShellSnapshot, titleOf } from "./store.js";
+
+/**
+ * A log as the lines a terminal would be left showing: each line's last carriage-return segment,
+ * tabs as two spaces, and nothing that moves the cursor or styles the text.
+ */
+function logLines(text: string): string[] {
+  const lines = text.split("\n").map((line) => {
+    const shown = line.replace(/\r+$/, "");
+    return sanitizeBlock(shown.slice(shown.lastIndexOf("\r") + 1))
+      .replaceAll("\t", "  ")
+      .trimEnd();
+  });
+  while (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+/** The end of a job's log, under its title and how it stands; `job` is the job as it is now. */
+export function jobLook(
+  first: ShellSnapshot,
+  job: () => ShellSnapshot | undefined,
+): Look {
+  const read = tailReader(first.log);
+  let from: Tail | undefined;
+  let log: string[] = [];
+  const now = () => job() ?? first;
+  const running = () => active(now());
+  return {
+    name: titleOf(first.command),
+    state: () => endOf(now(), undefined).why,
+    running,
+    lines(width, paint) {
+      const tail = read();
+      if (tail !== from) {
+        from = tail;
+        log = logLines(tail?.text ?? "");
+      }
+      const { ellipsis } = glyphsOf(paint.mode);
+      const line = (text: string, token: Token) =>
+        ` ${styled(paint, fitToWidth(text, width - 1, ellipsis), { fg: paint.theme.colors[token] })}`;
+      if (log.length === 0)
+        return [line(running() ? "(no output yet)" : "(no output)", "muted")];
+      return [
+        ...(from?.cut
+          ? [line(`${ellipsis} earlier output not shown`, "dim")]
+          : []),
+        ...log.map((text) => line(text, "text")),
+      ];
+    },
+  };
+}
 
 /** A running or lingering job as a bar row; a job that exited non-zero, as a failed one. */
 export function barRow(job: ShellSnapshot): BarRow {

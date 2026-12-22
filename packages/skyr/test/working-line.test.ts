@@ -504,7 +504,12 @@ test("voice's mounted editor carries the working line", async () => {
 test('the interrupt hint still reads "escape interrupt" while the bar is open', async () => {
   withCreds();
   agentDirWith();
-  const bar = { listing: () => true, move: () => false, close: () => {} };
+  const bar = {
+    listing: () => true,
+    move: () => false,
+    enter: () => false,
+    close: () => {},
+  };
   const voice = registeredVoice({ mode: "color", bar });
   const ctx = voiceCtx();
   await voice.handlers.get("session_start")?.(null, ctx);

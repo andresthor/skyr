@@ -137,7 +137,7 @@ interface CallResult {
 
 interface Runs {
   /** Running children, for the bar, ACP and `/subagents`; read-only. */
-  readonly store: Pick<RunStore, "running" | "subscribe">;
+  readonly store: Pick<RunStore, "get" | "running" | "subscribe">;
   /**
    * Foreground. Resolves every task, then claims each in task order, before the first await; any
    * bad task throws one model-facing error naming every bad task, having claimed nothing.
@@ -166,6 +166,10 @@ interface Runs {
   onFailed(listener: (run: RunSnapshot) => void): () => void;
   /** `/subagents stop <id|all>`: the notice. */
   stop(target: string): { text: string; level: "info" | "warning" };
+  /** Child `id`'s session: `file` once Pi has written it; undefined when this session saves none. */
+  sessionOf(id: string): { file: string | undefined } | undefined;
+  /** How child `id`'s latest run of this session ended; undefined while its first still goes. */
+  outcomeOf(id: string): RunSnapshot | undefined;
   /**
    * Session start, for Pi's `reason`: forget the last session, and tell in one message of every run
    * of this session file that ended untold: the ones its last session stopped, the answers and the
@@ -480,6 +484,7 @@ export function createRuns(
   // queues: Esc clears those.
   let pending: LaneOutcome[] = [];
   const failureListeners = new Set<(run: RunSnapshot) => void>();
+  const outcomes = new Map<string, RunSnapshot>();
   // Children that can be continued, for `continue`: finished ones, and after a reload those it
   // carried over. Cleared with the store.
   const records = new Map<string, ChildRecord>();
@@ -1066,9 +1071,14 @@ export function createRuns(
         },
         // A throw after the claim is this run's failure, not the call's: Pi keeps a tool's own
         // result after Esc, so a stopped run still hands back its details.
-        settled: finish().catch((error: unknown) =>
-          childSignal.aborted ? stoppedWithoutResult() : failed(error),
-        ),
+        settled: finish()
+          .catch((error: unknown) =>
+            childSignal.aborted ? stoppedWithoutResult() : failed(error),
+          )
+          .then((outcome) => {
+            outcomes.set(id, outcome.run);
+            return outcome;
+          }),
       };
     });
   }
@@ -1175,7 +1185,13 @@ export function createRuns(
       });
       return { text: `subagent: stopping ${named.join(", ")}`, level: "info" };
     },
+    sessionOf: (id) =>
+      sessionFile === undefined
+        ? undefined
+        : { file: savedSessionOf(sessionFile, id) },
+    outcomeOf: (id) => outcomes.get(id),
     async open(parentFile, reason) {
+      outcomes.clear();
       store.clear();
       sessionAbort = new AbortController();
       canSpawn = spawnCheck();

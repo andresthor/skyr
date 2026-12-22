@@ -1,0 +1,99 @@
+/** One model call outside the chat: nothing of it enters the conversation, only its cost. */
+import type {
+  ExtensionAPI,
+  ExtensionContext,
+  ModelRegistry,
+} from "@earendil-works/pi-coding-agent";
+import { oneLine } from "./ui/text.js";
+
+type Stream = ReturnType<ModelRegistry["streamSimple"]>;
+type Reply = Awaited<ReturnType<Stream["result"]>>;
+type Messages = Parameters<ModelRegistry["streamSimple"]>[1]["messages"];
+
+// These read the session id only as a cache routing key, so sharing the chat's hits its cache.
+// Elsewhere a shared id would take the chat's server-side thread or socket.
+const CACHE_KEY_ONLY: ReadonlySet<string> = new Set([
+  "openai-completions",
+  "openai-responses",
+  "azure-openai-responses",
+  "mistral-conversations",
+]);
+
+const ERROR_CHARS = 200;
+
+/**
+ * Sends `messages` to the session's model and records what it cost as a `kind` usage entry.
+ *
+ * @param thinking `"off"` asks for no reasoning.
+ * @param onText Given the whole text so far at each text delta, unsanitised.
+ * @returns The reply as received, and its text (marked when cut at the output limit).
+ * @throws With a readable reason when the call fails, is stopped or gives no text.
+ */
+export async function sideCall(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+  o: {
+    kind: string;
+    messages: Messages;
+    thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
+    signal: AbortSignal;
+    onText: (text: string) => void;
+  },
+): Promise<{ reply: Reply; text: string }> {
+  const { model } = ctx;
+  if (!model) throw new Error("no model selected; pick one with /model");
+  const id = ctx.sessionManager.getSessionId();
+  const stream = ctx.modelRegistry.streamSimple(
+    model,
+    { messages: o.messages },
+    {
+      ...(o.thinking === "off" ? {} : { reasoning: o.thinking }),
+      sessionId: CACHE_KEY_ONLY.has(model.api) ? id : `${id}:${o.kind}`,
+      signal: o.signal,
+    },
+  );
+  for await (const event of stream)
+    if (event.type === "text_delta") o.onText(textOf(event.partial));
+  const reply = await stream.result();
+  record(pi, o.kind, reply);
+
+  if (reply.stopReason === "aborted")
+    throw new Error("stopped before the answer was finished");
+  if (reply.stopReason === "error")
+    throw new Error(
+      `the model call failed: ${oneLine(reply.errorMessage ?? "no error message", ERROR_CHARS)}`,
+    );
+  const text = textOf(reply).trim();
+  if (!text) {
+    if (reply.content.some((c) => c.type === "toolCall"))
+      throw new Error("the model called a tool instead of answering");
+    throw new Error(
+      reply.stopReason === "length"
+        ? "the model used its whole output limit on reasoning and wrote no answer"
+        : `the model returned no answer (stop reason: ${reply.stopReason})`,
+    );
+  }
+  return {
+    reply,
+    text:
+      reply.stopReason === "length"
+        ? `${text}\n\n[cut off at the output limit]`
+        : text,
+  };
+}
+
+function textOf(reply: Reply): string {
+  return reply.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+}
+
+function record(pi: ExtensionAPI, kind: string, reply: Reply): void {
+  const { provider, model, usage } = reply;
+  if (usage.totalTokens <= 0) return;
+  try {
+    // Absent below Pi 1.8, where the cost goes unrecorded
+    pi.appendUsage?.({ kind, provider, model, usage });
+  } catch {
+    // A reload or session switch during the call leaves no session to record in; the answer
+    // still stands
+  }
+}

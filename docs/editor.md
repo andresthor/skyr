@@ -27,7 +27,8 @@ is no parking there.
 
 ## History across sessions
 
-↑ also reaches the prompts sent in this folder's earlier sessions, `pi -p` runs included, after this session's own
+↑ also reaches the prompts sent in this folder's earlier sessions, `pi -p` runs included and a skill
+as the `/skill:` command that was typed, after this session's own
 prompts: the newest 100, which is as many as Pi's editor keeps. They are read from the 50 most
 recently written session files, skipping any over 8 MiB; a session directory you share between folders counts theirs too.
 

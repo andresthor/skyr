@@ -6,6 +6,7 @@ import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "./guards.js";
+import { loadPi, type PiModule } from "./pi.js";
 import { sanitizeBlock } from "./ui/text.js";
 
 /** Pi's editor keeps this many. */
@@ -36,22 +37,27 @@ export function textOfContent(content: unknown): string | undefined {
     .join("");
 }
 
-/** A user message's text as Pi reads it into history, or undefined for any other line. */
-function promptOf(line: string): string | undefined {
+type ParseSkill = PiModule["parseSkillBlock"];
+
+/** What was typed for a user message, or undefined for any other line. */
+function promptOf(line: string, parseSkill: ParseSkill): string | undefined {
   // Cheap test first: most lines of a session are tool results and answers
   if (!line.includes('"role":"user"')) return undefined;
   const entry: unknown = parse(line);
   if (!isRecord(entry) || entry.type !== "message") return undefined;
   const { message } = entry;
   if (!isRecord(message) || message.role !== "user") return undefined;
+  const saved = textOfContent(message.content) ?? "";
+  // A skill's expansion is stored in place of the command that was typed
+  const skill = parseSkill(saved);
+  const typed = skill
+    ? `/skill:${skill.name} ${skill.userMessage ?? ""}`
+    : saved;
   // Headless runs save whatever they were given, and the editor draws it as it is
   const text = sanitizeBlock(
-    (textOfContent(message.content) ?? "")
-      .replace(/\r\n?/g, "\n")
-      .replaceAll("\t", "    "),
+    typed.replace(/\r\n?/g, "\n").replaceAll("\t", "    "),
   ).trim();
-  // A skill's expansion is its file, not something typed
-  return text === "" || text.startsWith("<skill ") ? undefined : text;
+  return text === "" ? undefined : text;
 }
 
 function parse(line: string): unknown {
@@ -71,11 +77,15 @@ async function sessionFiles(
   const files = await Promise.all(
     names.map(async (name) => {
       const path = join(dir, name);
-      const { size, mtimeMs } = await stat(path);
-      return { path, size, mtimeMs };
+      // Gone since the listing, or a dangling link: leave that one out
+      const info = await stat(path).catch(() => undefined);
+      // A pipe by this name would never end, and session start waits for this
+      if (!info?.isFile()) return undefined;
+      return { path, size: info.size, mtimeMs: info.mtimeMs };
     }),
   );
   return files
+    .filter((f) => f !== undefined)
     .filter((f) => f.path !== current && f.size <= MAX_FILE_BYTES)
     .sort((a, b) => b.mtimeMs - a.mtimeMs)
     .slice(0, MAX_FILES);
@@ -85,6 +95,7 @@ async function sessionFiles(
 export async function olderPrompts(source: HistorySource): Promise<string[]> {
   const found = new Set<string>();
   try {
+    const { parseSkillBlock } = await loadPi();
     const cwd = source.getCwd();
     const files = await sessionFiles(
       source.getSessionDir(),
@@ -94,13 +105,14 @@ export async function olderPrompts(source: HistorySource): Promise<string[]> {
     for (const { path, size } of files) {
       bytes += size;
       if (found.size >= MAX_PROMPTS || bytes > MAX_TOTAL_BYTES) break;
-      const lines = (await readFile(path, "utf8")).split("\n");
+      const saved = await readFile(path, "utf8").catch(() => "");
+      const lines = saved.split("\n");
       // A session dir set by hand can hold other folders' sessions
       const header = parse(lines[0] ?? "");
       if (!isRecord(header) || header.cwd !== cwd) continue;
       for (let i = lines.length - 1; i > 0; i--) {
         if (found.size >= MAX_PROMPTS) break;
-        const prompt = promptOf(lines[i] ?? "");
+        const prompt = promptOf(lines[i] ?? "", parseSkillBlock);
         if (prompt !== undefined) found.add(prompt);
       }
     }

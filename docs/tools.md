@@ -20,3 +20,10 @@ configure.
   that folder's `AGENTS.md`, or `CLAUDE.md`, before the model's next turn. Once per branch of the
   session, in trusted projects only, never from `node_modules`. `--no-context-files` turns it off in the main
   session; subagents load context files either way, as Pi's own do.
+
+## Telling you when it's done
+
+After work of 30 s or more, skyr waits three quiet seconds and rings the terminal bell and sends an OSC 9 notification, once the
+agent has settled and no subagent or shell is still running. A new message starts the clock again;
+Esc rings nothing. It rings whether or not you are looking, since Pi does not say. While a shell
+such as a dev server stays up, it does not ring. `"notify": false` in `skyr.json` turns it off.

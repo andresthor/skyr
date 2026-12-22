@@ -131,8 +131,8 @@ async function play(seed: number, fake: boolean): Promise<void> {
     for (const [path, text] of before) {
       if (undo && after.get(path) !== text)
         expect(put, `the undo replaced ${path}`).toContain(`${path}\0${text}`);
+      if (after.get(path) !== text) taken.add(text);
       if (contents.has(text)) continue;
-      taken.add(text);
       expect(saved, `${path} went without a record`).toContain(oidOfText(text));
       expect(await s.store.missing([oidOfText(text)])).toEqual([]);
     }

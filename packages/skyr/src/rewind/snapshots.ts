@@ -22,8 +22,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { errnoOf } from "../errno.js";
+
+/** Starts the name of a file that is still being put back. */
+export const TEMP_PREFIX = ".skyr-rewind-";
 
 /** How long new sessions join a store, and how long an unused one is kept. */
 const STORE_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -107,7 +110,7 @@ export interface SnapshotStore {
   texts(oids: readonly string[]): Promise<Map<string, string>>;
   /** Every file version in the repo's stashes, with its text as `texts` would give it. */
   stashed(): Promise<{ path: string; oid: string; text?: string }[]>;
-  /** The blob ids of all files in `snapshot`. */
+  /** The blob ids of all files in `snapshot`, but for what a cut-off restore left half done. */
   contents(snapshot: Snapshot): Promise<Set<string>>;
   /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
   hides(snapshot: Snapshot, path: string): Promise<boolean>;
@@ -354,6 +357,11 @@ async function seedIndex(store: string, index: string): Promise<void> {
   const seconds = Math.floor(latest.mtimeMs / 1000);
   await utimes(index, seconds, seconds);
 }
+
+/** Whether the store `id` still exists, and with it what it saved. */
+export const isKept = async (agentDir: string, id: string): Promise<boolean> =>
+  (await stat(join(agentDir, "skyr", "rewind", id)).catch(() => undefined)) !==
+  undefined;
 
 /** The first look at a repo took too long, now or (`known`) less than a day ago. */
 export class TooBigError extends Error {
@@ -717,9 +725,13 @@ export async function openSnapshots(
     blob,
     async contents({ tree }) {
       const { stdout } = await run(["ls-tree", "-r", "-z", tree]);
-      return new Set(
-        records(stdout).map((entry) => entry.split(/[ \t]/, 3)[2] ?? ""),
+      const files = records(stdout).filter(
+        (entry) =>
+          !basename(entry.slice(entry.indexOf("\t") + 1)).startsWith(
+            TEMP_PREFIX,
+          ),
       );
+      return new Set(files.map((entry) => entry.split(/[ \t]/, 3)[2] ?? ""));
     },
     texts: (oids) => texts(oids),
     stashed,

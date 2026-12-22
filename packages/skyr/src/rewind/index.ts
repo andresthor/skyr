@@ -24,7 +24,12 @@ import {
   recordsOf,
   type StoredRecord,
 } from "./session.js";
-import { openSnapshots, type SnapshotStore, TooBigError } from "./snapshots.js";
+import {
+  isKept,
+  openSnapshots,
+  type SnapshotStore,
+  TooBigError,
+} from "./snapshots.js";
 import { type Offer, offersOf, rewindsIn } from "./taken.js";
 import { noteOf, type Outcome, summaryOf } from "./words.js";
 
@@ -36,6 +41,24 @@ const OPEN_WAIT_MS = 5_000;
 function recordedStore(ctx: ExtensionContext): string | undefined {
   const records = ctx.sessionManager.getEntries().map(recordOf);
   return records.filter((record) => record !== undefined).at(-1)?.store;
+}
+
+/** Why the box has no undo rows although the session has rewinds of files. */
+async function noUndo(
+  agentDir: string,
+  ctx: ExtensionContext,
+  why: string,
+): Promise<string | undefined> {
+  const last = ctx.sessionManager
+    .getEntries()
+    .map(recordOf)
+    .filter((record) => record?.type === "undo")
+    .at(-1);
+  if (!last) return undefined;
+  const kept = (await isKept(agentDir, last.store))
+    ? " What they took is still saved."
+    : "";
+  return `Earlier rewinds can't be undone right now: ${why}.${kept}`;
 }
 
 /** What a call may write; undefined for one that writes no files, or not as part of the call. */
@@ -256,15 +279,20 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       } catch (error: unknown) {
         failure = oneLine(describeCause(error), 200);
       }
-      if (prompts.length === 0 && offers.length === 0)
-        return refuse(failure ?? "no prompt to go back to yet");
       const noFiles = store
         ? failure
-        : (off ?? "still looking at them for the first time");
+        : (off ?? "still looking at the files for the first time");
+      const notice =
+        noFiles === undefined
+          ? undefined
+          : await noUndo(piModule.getAgentDir(), ctx, noFiles);
+      if (prompts.length === 0 && offers.length === 0)
+        return refuse(notice ?? failure ?? "no prompt to go back to yet");
       const choice = await openRewindBox(ctx.ui, pi.getThinkingLevel(), {
         prompts,
         offers,
         ...(noFiles === undefined ? {} : { noFiles }),
+        ...(notice === undefined ? {} : { notice }),
         async sizes() {
           if (!store) return [];
           const sizes = await sizesOf(

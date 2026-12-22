@@ -42,6 +42,8 @@ export interface BoxSource {
   plan(prompt: PromptPoint): Promise<RewindPlan>;
   /** What earlier rewinds took and can bring back. */
   offers: readonly Offer[];
+  /** Shown above the list. */
+  notice?: string;
 }
 
 const ERROR_CHARS = 200;
@@ -154,12 +156,7 @@ class RewindBox implements PanelContent {
       this.item(`${i + 1}  ${LABELS[scope]}`, "", i === step.picked, width),
     );
     const say = (text: string, token: Token) =>
-      lines.push(
-        "",
-        ...wrapTextWithAnsi(text, Math.max(1, width - 1)).map((line) =>
-          this.ink(` ${line}`, token),
-        ),
-      );
+      lines.push("", ...this.wrapped(text, token, width));
     const reason = this.source.noFiles ?? step.failure;
     if (reason) say(`files stay as they are: ${reason}`, "warning");
     else if (!step.plan)
@@ -323,12 +320,14 @@ class RewindBox implements PanelContent {
 
   private promptRows(width: number, rows: number): string[] {
     this.rows = rows;
-    this.top = Math.max(
-      Math.min(this.top, this.cursor),
-      this.cursor - rows + 1,
-    );
+    const { notice } = this.source;
+    const head = notice ? [...this.wrapped(notice, "warning", width), ""] : [];
+    const at = head.length + this.cursor;
+    // On the first row the notice above it is in view too
+    const highest = this.cursor === 0 ? 0 : at;
+    this.top = Math.max(Math.min(this.top, highest), at - rows + 1);
     this.panel.scrollTo(this.top);
-    return this.targets.map((target, i) =>
+    const list = this.targets.map((target, i) =>
       this.item(
         "prompt" in target
           ? sanitize(target.prompt.text).trim() || "(empty)"
@@ -337,6 +336,13 @@ class RewindBox implements PanelContent {
         i === this.cursor,
         width,
       ),
+    );
+    return [...head, ...list];
+  }
+
+  private wrapped(text: string, token: Token, width: number): string[] {
+    return wrapTextWithAnsi(text, Math.max(1, width - 1)).map((line) =>
+      this.ink(` ${line}`, token),
     );
   }
 

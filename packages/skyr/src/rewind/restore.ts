@@ -19,7 +19,7 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { errnoOf } from "../errno.js";
 import type { FileState, SnapshotStore } from "./snapshots.js";
-import { sameState } from "./snapshots.js";
+import { sameState, TEMP_PREFIX } from "./snapshots.js";
 
 /** One file to take from `after`, which must be what is on disk, back to `before`. */
 export interface FileReturn {
@@ -116,7 +116,7 @@ async function put(
 ): Promise<void> {
   const blob = await store.blob(state.oid);
   await mkdir(dirname(target), { recursive: true });
-  const temp = join(dirname(target), `.skyr-rewind-${randomUUID()}`);
+  const temp = join(dirname(target), `${TEMP_PREFIX}${randomUUID()}`);
   try {
     if (state.mode === "120000") await symlink(blob, temp);
     else {

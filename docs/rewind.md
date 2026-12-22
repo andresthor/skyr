@@ -24,6 +24,13 @@ middle of it, for as long as the saved copies are kept:
 - **A file of yours is never overwritten.** Where something else has the name by now, the taken file
   comes back beside it, for example as `shop.rewound.js`.
 
+Undoing a rewind has to save the files too. While that fails, for example because a huge new file
+makes it too slow, the box says so above the list and why, and the saved copies stay.
+
+Where the agent had turned a file into a folder of the same name, or the other way round, an undo
+brings the files back under such new names as well. A file whose name is nearly 255 bytes long can
+only come back once its old name is free.
+
 The chat is not part of it, and the rows show only in the session the rewind was made in, or when
 you resume that.
 

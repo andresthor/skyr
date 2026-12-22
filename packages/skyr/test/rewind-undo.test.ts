@@ -327,3 +327,13 @@ test("a rewind that found every file changed under it has nothing to undo, and h
     { whole: true, plan: { back: [{ path: "made" }] } },
   ]);
 });
+
+test("what a cut-off undo left half written does not count as back", async () => {
+  const s = await session();
+  await s.edits({ made: "agent" });
+  await s.rewind();
+  put(s.repo, { ".skyr-rewind-1": "agent", made: "mine" });
+  expect((await s.offers())[0]?.plan.back).toMatchObject([
+    { path: "made.rewound" },
+  ]);
+});

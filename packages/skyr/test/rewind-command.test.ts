@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -346,4 +347,43 @@ test("a repo known to be too big gives no notice at the start, and the box says 
     box.press("\x1b", "\x1b");
   });
   expect(s.notices).toEqual([]);
+});
+
+test("while the files can't be saved, the list says that rewinds can't be undone and why; after that they can", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press("2", ENTER);
+  });
+  const missing = async (why: string) =>
+    s.rewind((box) => {
+      const text = box.text(100).replace(/\s+/g, " ");
+      expect(text).toContain("Earlier rewinds can't be undone right now: ");
+      expect(text).toContain(why);
+      expect(text).toContain("What they took is still saved.");
+      expect(text).not.toContain("undo the last");
+      box.press("\x1b");
+    });
+
+  const head = join(s.cwd, ".git", "HEAD");
+  const ref = readFileSync(head, "utf8");
+  writeFileSync(head, "");
+  await missing("git");
+  writeFileSync(head, ref);
+
+  const base = join(s.agentDir, "skyr", "rewind");
+  const slow = join(base, readdirSync(base)[0] ?? "", "slow");
+  writeFileSync(slow, "");
+  await s.session.reload();
+  await missing("over a minute");
+  rmSync(slow);
+  await s.session.reload();
+  await s.rewind(async (box) => {
+    box.press(UP, ENTER);
+    await box.shows("goes back");
+    box.press(ENTER);
+  });
+  expect(s.read("a.txt")).toBe("1");
 });

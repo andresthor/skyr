@@ -262,3 +262,22 @@ test("a file that comes back under a new name says why", async () => {
     "a.rewound.js  was a.js, which is something else now",
   );
 });
+
+test("a notice stands above the list, whole at any width, and gives way when you go down", async () => {
+  const notice =
+    "Earlier rewinds can't be undone right now: saving took over 5 s. What they took is still saved.";
+  const b = await box({
+    notice,
+    rows: 14,
+    prompts: Array.from({ length: 20 }, (_, i) => prompt(`p${i}.`)),
+    sizes: async () => [],
+  });
+  for (const width of [30, 60, 100])
+    expect(b.lines(width).join(" ").replace(/\s+/g, " ")).toContain(notice);
+  expect(b.text()).toContain("› p0.");
+  b.press(...Array.from({ length: 19 }, () => DOWN));
+  expect(b.text()).toContain("› p19.");
+  expect(b.text()).not.toContain("Earlier rewinds");
+  b.press(...Array.from({ length: 19 }, () => UP));
+  expect(b.text()).toContain("Earlier rewinds");
+});

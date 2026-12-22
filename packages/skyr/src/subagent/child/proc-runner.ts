@@ -176,6 +176,7 @@ export function processRunner(
             status: result.status,
             text: result.text,
             error: result.error,
+            ...(result.late !== undefined ? { late: result.late } : {}),
             usage: result.usage,
             sessionFile: result.sessionFile,
           };

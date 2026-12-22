@@ -9,6 +9,7 @@ import { type BarRow, createBar, type Look } from "../src/chrome/bar.js";
 import { openLook } from "../src/chrome/look.js";
 import type { ShellSnapshot } from "../src/shells/store.js";
 import { jobLook } from "../src/shells/view.js";
+import { LEAD } from "../src/subagent/child/protocol.js";
 import { runLook } from "../src/subagent/look.js";
 import type { RunSnapshot } from "../src/subagent/store.js";
 import { tailReader } from "../src/tail.js";
@@ -424,6 +425,32 @@ test("a session longer than the tail still opens with its prompt", () => {
   ]);
 });
 
+test("a message sent to the subagent shows as it was written, without the lead its model reads", () => {
+  const d = subagent();
+  const lead = (text: string) => `${LEAD}\n${text}`;
+  d.write(
+    asked("go") +
+      asked(lead("use spaces")) +
+      asked(`${lead("one")}\n\n${lead("two")}`),
+  );
+  expect(d.text().filter(Boolean)).toEqual([
+    " › go",
+    " › use spaces",
+    " › one two",
+  ]);
+});
+
+test("an unchanged session is not drawn again, and a changed one is", () => {
+  const d = subagent();
+  d.write(asked("go") + replied([toolCall("1", "ls", { path: "." })]));
+  const before = d.look.lines(60, paint);
+  expect(d.look.lines(60, paint)).toBe(before);
+  appendFileSync(d.file, returned("1"));
+  expect(d.text().at(-1)).toContain("✓ ls");
+  d.state.live = undefined;
+  expect(d.look.lines(60, paint)).not.toBe(before);
+});
+
 test("steps before a few large results still show", () => {
   const d = subagent();
   const large = (id: string) =>
@@ -465,6 +492,10 @@ test("hostile and wide text in a child's session stays inert within every width"
         toolCall("1", "read", { path: nasty }),
         toolCall("2", HOSTILE, { any: nasty }),
         toolCall("3", "web_fetch", { url: nasty }),
+        toolCall("4", "bash", { command: nasty }),
+        toolCall("5", "grep", { pattern: nasty, path: nasty }),
+        toolCall("6", "find", { pattern: nasty, path: nasty }),
+        toolCall("7", "web_search", { query: nasty }),
       ]),
   );
   for (const width of [...WIDTHS, 21, 44])

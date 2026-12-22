@@ -159,7 +159,8 @@ test("one call tells two, and a writer still queued is told it will get the mess
   );
 });
 
-test("a subagent still starting is unconfirmed, never landed, and gets the message once it runs", async () => {
+/** Holds every child in its start until the returned function is called. */
+function slowStart() {
   let ready!: () => void;
   const gate = new Promise<void>((resolve) => {
     ready = resolve;
@@ -176,6 +177,70 @@ test("a subagent still starting is unconfirmed, never landed, and gets the messa
     delete process.env.SKYR_CHILD_EXTENSIONS;
     delete shared.skyrStart;
   });
+  return ready;
+}
+
+test("Esc ends the wait for a subagent that has not answered, and the message still reaches it", async () => {
+  const ready = slowStart();
+  const heard: string[] = [];
+  const parent = await parentSession({
+    respond: scriptTurns(
+      (context) => {
+        heard.push(
+          ...context.messages.filter((m) => m.role === "user").map(textOf),
+        );
+        return fauxAssistantMessage("done");
+      },
+      start({ prompt: "bg" }),
+      tellAll("when you start"),
+    ),
+  });
+  const waiting = new Promise<void>((resolve) => {
+    parent.session.subscribe((event) => {
+      if (
+        event.type === "tool_execution_start" &&
+        event.toolName === "tell_subagents"
+      )
+        resolve();
+    });
+  });
+  const run = parent.session.prompt("go");
+  await waiting;
+  // Pi says a call starts before it runs it, and an Esc in between would stop it unsent
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const from = Date.now();
+  await parent.session.abort();
+  await run;
+
+  expect(Date.now() - from).toBeLessThan(3_000);
+  ready();
+  await vi.waitFor(() => expect(heard.join()).toContain("when you start"), {
+    timeout: 5_000,
+  });
+});
+
+test("the command returns at once, whatever the subagent does", async () => {
+  const ready = slowStart();
+  const parent = await parentSession({
+    mode: "tui",
+    respond: scriptTurns(
+      () => fauxAssistantMessage("done"),
+      start({ prompt: "bg" }),
+    ),
+  });
+  await parent.session.prompt("go");
+  const from = Date.now();
+  await parent.session.prompt("/subagents tell 1 hello");
+
+  expect(Date.now() - from).toBeLessThan(3_000);
+  ready();
+  await vi.waitFor(() => expect(parent.notices.at(-1)).toContain("landed"), {
+    timeout: 5_000,
+  });
+});
+
+test("a subagent still starting is unconfirmed, never landed, and gets the message once it runs", async () => {
+  const ready = slowStart();
   const heard: string[] = [];
   const parent = await parentSession({
     respond: scriptTurns(
@@ -255,11 +320,15 @@ test("the user writes to a subagent by slot and by id, spacing kept, and the ans
   await child.entered;
 
   await parent.session.prompt("/subagents tell 1 by  slot");
-  expect(parent.notices.at(-1)).toMatch(
-    /^subagent:\n- "run bg" \(id \w{8}\): landed/,
+  await vi.waitFor(() =>
+    expect(parent.notices.at(-1)).toMatch(
+      /^subagent:\n- "run bg" \(id \w{8}\): landed/,
+    ),
   );
   const id = /\(id (\w{8})\)/.exec(parent.notices.at(-1)!)![1]!;
+  const before = parent.notices.length;
   await parent.session.prompt(`/subagents tell ${id.slice(0, 4)} by id`);
+  await vi.waitFor(() => expect(parent.notices.length).toBe(before + 1));
   expect(parent.notices.at(-1)).toContain("landed");
 
   await parent.session.prompt("/subagents tell 7 nobody");

@@ -106,8 +106,9 @@ disk.
 When the plan changes for work already running, the model writes to it with `tell_subagents`
 (`to`: one or more ids, `message`), and you write with `/subagents tell <slot|id> <text>`. A
 subagent reads the message before its next model call; one that arrives as it is finishing starts
-one more turn, and that turn's answer is the run's. Neither waits for the reading, which can take as
-long as the subagent's current command. Each id gets one of:
+one more turn, and that turn's answer is the run's; should that turn fail, the answer it had
+finished comes back, with a note that says so. Neither waits for the reading, which can take as long
+as the subagent's current command. Each id gets one of:
 
 - **landed**: the subagent's session took the message.
 - **waiting**: a writer still queued behind another; it gets the message when it starts.

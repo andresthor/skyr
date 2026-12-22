@@ -60,6 +60,8 @@ export interface ChildResult {
   /** Undefined when the child stopped without writing text. */
   text: string | undefined;
   error: string | undefined;
+  /** Why the further turn for a message that came after `text` was finished failed. */
+  late?: string;
   usage: Usage;
   sessionFile: string | undefined;
 }

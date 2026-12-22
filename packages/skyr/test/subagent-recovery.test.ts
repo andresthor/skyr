@@ -109,6 +109,17 @@ async function recover(parent: Parent, fields: object): Promise<string> {
   return textOf(parentTurns(parent)[2]!.messages.at(-1)!);
 }
 
+test("a recovered answer whose late message's turn failed says so after it", async () => {
+  const parent = await parentSession({
+    respond: turnRouter([call({ prompt: "pick" })]),
+  });
+  await parent.session.prompt("go");
+
+  expect(await recover(parent, { late: "400 invalid request" })).toMatch(
+    /RECOVERED-ANSWER\n<\/subagent-answer>\nA message reached it after it had finished, and the further turn for it failed \(400 invalid request\): this is the answer from before that message\./,
+  );
+});
+
 test("a recovered job whose agent is not a string is still delivered", async () => {
   const parent = await parentSession({
     respond: turnRouter([call({ prompt: "pick" })]),

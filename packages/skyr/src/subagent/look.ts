@@ -16,6 +16,7 @@ import { fitToWidth } from "../ui/fit.js";
 import { type Paint, styled, type Token } from "../ui/palette.js";
 import { drawRecord, type RecordSpec } from "../ui/record.js";
 import { clip, oneLine, sanitize } from "../ui/text.js";
+import { LEAD } from "./child/protocol.js";
 import type { RunSnapshot } from "./store.js";
 
 const PROMPT_LINES = 3;
@@ -95,8 +96,14 @@ function messageOf(line: string): Record<string, unknown> | undefined {
   }
 }
 
-const promptOf = (message: Record<string, unknown>) =>
-  oneLine(textOfContent(message.content) ?? "", PROMPT_CHARS);
+const promptOf = (message: Record<string, unknown>) => {
+  const text = textOfContent(message.content) ?? "";
+  // The lead is for the child; the reader wants the message
+  return oneLine(
+    text.startsWith(LEAD) ? text.replaceAll(`${LEAD}\n`, "") : text,
+    PROMPT_CHARS,
+  );
+};
 
 function parse(text: string): Transcript {
   const out: Transcript = { steps: [], results: new Map(), open: new Set() };
@@ -215,6 +222,9 @@ export function runLook(row: BarRow, child: Child): Look {
       : `failed: ${sanitize(over.error ?? "no reason")}`;
   };
 
+  // A long session costs too much to draw again each second when nothing in it has changed
+  let drawn: { of: readonly unknown[]; lines: string[] } | undefined;
+
   const lines = (width: number, paint: Paint): string[] => {
     const glyphs = glyphsOf(paint.mode);
     const ink = (text: string, token: Token) =>
@@ -253,13 +263,16 @@ export function runLook(row: BarRow, child: Child): Look {
         live.behind ? `queued behind ${sanitize(live.behind)}` : "queued",
       );
     }
+    const running = run() !== undefined;
+    const of = [found, running, width, paint.mode, paint.theme.colors];
+    if (drawn && of.every((part, i) => part === drawn?.of[i]))
+      return drawn.lines;
     const out: string[] = [];
     if (found.earlier !== undefined)
       out.push(
         ...(found.earlier ? prompt(found.earlier) : []),
         line(`${glyphs.ellipsis} earlier steps not shown`, "dim"),
       );
-    const running = run() !== undefined;
     for (const step of found.steps) {
       if ("prompt" in step) {
         if (out.length > 0 && out.at(-1) !== "") out.push("");
@@ -280,6 +293,7 @@ export function runLook(row: BarRow, child: Child): Look {
         );
       }
     }
+    drawn = { of, lines: out };
     return out;
   };
 

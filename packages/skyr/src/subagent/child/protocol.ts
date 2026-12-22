@@ -21,12 +21,17 @@ export interface Snapshot {
   inbox?: Record<string, Heard>;
 }
 
+/** Leads a message sent to a running child, so none is taken for a command; an answer to it alone would drop the rest. */
+export const LEAD =
+  "A message for you, sent while you work (only your last message is returned, so finish with your whole answer):";
+
 /** `result.json`: one final verdict, with the labels a recovered delivery needs. */
 export interface StoredResult {
   v: number;
   status: "done" | "failed" | "aborted";
   text: string | undefined;
   error: string | undefined;
+  late?: string;
   usage: import("./types.js").Usage;
   sessionFile: string | undefined;
   description: string;
@@ -82,6 +87,7 @@ export function readStoredResult(raw: unknown): StoredResult | undefined {
     return undefined;
   if (r.text !== undefined && typeof r.text !== "string") return undefined;
   if (r.error !== undefined && typeof r.error !== "string") return undefined;
+  if (r.late !== undefined && typeof r.late !== "string") return undefined;
   if (typeof r.description !== "string" || r.description === "")
     return undefined;
   if (typeof r.usage !== "object" || r.usage === null) return undefined;

@@ -391,10 +391,10 @@ export function registerSubagent(
     description: TELL_ABOUT,
     promptSnippet: "Send a message to subagents that are still running",
     parameters: TellParams,
-    async execute(_toolCallId, { to, message }) {
+    async execute(_toolCallId, { to, message }, signal) {
       let told: Told[];
       try {
-        told = await runs.tell(to, message, "model");
+        told = await runs.tell(to, message, "model", signal);
       } catch (error: unknown) {
         throw new Error(
           `tell_subagents: ${error instanceof Error ? error.message : String(error)}`,
@@ -441,26 +441,30 @@ export function registerSubagent(
           );
           return;
         }
-        try {
-          const told = await runs.tell(
-            [slot?.id ?? target ?? ""],
-            text,
-            "user",
-          );
-          ctx.ui.notify(
-            sanitizeBlock(`subagent:\n${toldLines(told).join("\n")}`),
-            told.every(({ outcome }) => outcome === "landed")
-              ? "info"
-              : "warning",
-          );
-        } catch (error: unknown) {
-          ctx.ui.notify(
-            sanitize(
-              `subagent: ${error instanceof Error ? error.message : String(error)}`,
+        const say = (notice: string, level: "info" | "warning") => {
+          try {
+            ctx.ui.notify(notice, level);
+          } catch {
+            // A reload or a session switch during the wait leaves no one to tell
+          }
+        };
+        // Not awaited: Pi takes no other prompt until the handler returns
+        void runs.tell([slot?.id ?? target ?? ""], text, "user").then(
+          (told) =>
+            say(
+              sanitizeBlock(`subagent:\n${toldLines(told).join("\n")}`),
+              told.every(({ outcome }) => outcome === "landed")
+                ? "info"
+                : "warning",
             ),
-            "warning",
-          );
-        }
+          (error: unknown) =>
+            say(
+              sanitize(
+                `subagent: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+              "warning",
+            ),
+        );
         return;
       }
       if (verb === "stop") {

@@ -38,6 +38,7 @@ import {
   answer,
   delivery,
   type LaneOutcome,
+  lateNote,
   type Moved,
   noAnswer,
   type Told,
@@ -172,9 +173,14 @@ interface Runs {
   /**
    * Sends `text` to each target, an id or a unique prefix of one, and resolves within 10s to what
    * became of it, one entry per child. Throws, having sent nothing, when a target names no child
-   * this session started, or more than one.
+   * this session started, or more than one. An abort ends the wait, not the sending.
    */
-  tell(targets: readonly string[], text: string, from: Sender): Promise<Told[]>;
+  tell(
+    targets: readonly string[],
+    text: string,
+    from: Sender,
+    signal?: AbortSignal,
+  ): Promise<Told[]>;
   /** `/subagents stop <id|all>`: the notice. */
   stop(target: string): { text: string; level: "info" | "warning" };
   /** Child `id`'s session: `file` once Pi has written it; undefined when this session saves none. */
@@ -460,7 +466,11 @@ async function sweepJobs(
     );
     recovered.push({
       body,
-      notes: [...(spill ? [spill] : []), ...leftWorktree(base, entry.name)],
+      notes: [
+        ...(spill ? [spill] : []),
+        ...lateNote(stored),
+        ...leftWorktree(base, entry.name),
+      ],
       run: {
         id: entry.name,
         ...(stored.agent !== undefined ? { agent: stored.agent } : {}),
@@ -1054,6 +1064,7 @@ export function createRuns(
             }),
             notes: [
               ...(spill ? [spill] : []),
+              ...lateNote(result),
               ...(call.worktree
                 ? [
                     {
@@ -1169,7 +1180,7 @@ export function createRuns(
 
   return {
     store,
-    async tell(targets, text, from) {
+    async tell(targets, text, from, signal) {
       const sent = [...new Set(targets.map(childNamed))].map((id) => {
         const run = store.get(id);
         const known = run ?? endings.get(id) ?? records.get(id);
@@ -1180,7 +1191,14 @@ export function createRuns(
           queued: run?.status === "queued",
         };
       });
-      let timer: NodeJS.Timeout | undefined;
+      let stopWaiting = () => {};
+      const waited = new Promise<void>((resolve) => {
+        stopWaiting = resolve;
+      });
+      const timer = setTimeout(stopWaiting, TELL_WAIT_MS);
+      timer.unref();
+      signal?.addEventListener("abort", stopWaiting);
+      if (signal?.aborted) stopWaiting();
       await Promise.race([
         // A queued writer may stay queued for as long as the one ahead runs
         Promise.all(
@@ -1188,12 +1206,10 @@ export function createRuns(
             mail && !queued ? [mail.settled] : [],
           ),
         ),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, TELL_WAIT_MS);
-          timer.unref?.();
-        }),
+        waited,
       ]);
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stopWaiting);
       return sent.map(({ id, label, mail }) => ({
         id,
         label,

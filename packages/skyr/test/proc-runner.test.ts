@@ -42,6 +42,7 @@ test("a clean child reports verbatim through the Runner surface", async () => {
   );
   expect(result.status).toBe("done");
   expect(result.text).toBe("THE ANSWER");
+  expect(result.late).toBe("why");
   expect(result.usage.input).toBe(3);
 });
 

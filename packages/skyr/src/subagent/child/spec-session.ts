@@ -174,8 +174,10 @@ export async function runChildSession(
         (message): message is AssistantMessage => message.role === "assistant",
       )
       .at(-1);
-  // A message the child took and could not be run; the run then failed
+  // Why a message the child took could not be run
   let lost: string | undefined;
+  // The answer it had finished before its latest further turn
+  let finished: string | undefined;
   try {
     o.listen?.((message) => inbox.receive(message));
     o.signal.throwIfAborted();
@@ -202,6 +204,7 @@ export async function runChildSession(
       if (ended === "error" || ended === "aborted") break;
       const more = await inbox.next();
       if (more === undefined) break;
+      finished = session.getLastAssistantText();
       try {
         await session.prompt(more, { expandPromptTemplates: false });
       } catch (error: unknown) {
@@ -234,19 +237,21 @@ export async function runChildSession(
         status: "failed",
         error: `an extension every subagent must run with stopped working: ${extensionError}`,
       };
-    if (lost !== undefined && !o.signal.aborted)
-      return { ...result, status: "failed", error: lost };
-    // Provider failures resolve `prompt()`; only the final assistant message says so. An
-    // abort between tool calls can end the run without one, so the signal is checked first.
-    const stopped = last?.stopReason;
+    // Provider failures resolve `prompt()`; only the final assistant message says so
+    const failure =
+      lost ??
+      (last?.stopReason === "error"
+        ? (last.errorMessage ?? "no error message")
+        : undefined);
+    if (failure !== undefined && !o.signal.aborted)
+      return finished
+        ? { ...result, text: finished, late: failure }
+        : { ...result, status: "failed", error: failure };
+    // An abort between tool calls can end the run without a last message that says so
     return {
       ...result,
       status:
-        o.signal.aborted || stopped === "aborted"
-          ? "aborted"
-          : stopped === "error"
-            ? "failed"
-            : "done",
+        o.signal.aborted || last?.stopReason === "aborted" ? "aborted" : "done",
       error: last?.errorMessage,
     };
   } finally {

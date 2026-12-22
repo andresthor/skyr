@@ -106,6 +106,17 @@ export async function answer(
   }
 }
 
+/** Says that the answer predates a message whose own turn failed; empty for any other result. */
+export const lateNote = ({ late }: Pick<ChildResult, "late">) =>
+  late === undefined
+    ? []
+    : [
+        {
+          kind: "line" as const,
+          text: `A message reached it after it had finished, and the further turn for it failed (${clip(late)}): this is the answer from before that message. A task with continue can take it up`,
+        },
+      ];
+
 /** The statuses the model reads for an ended run, in the order a header counts them. */
 const ENDED = ["done", "empty", "failed", "stopped"] as const;
 

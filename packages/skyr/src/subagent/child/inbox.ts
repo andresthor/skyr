@@ -4,6 +4,7 @@
  * into another one, so a message reported `taken` is read unless the run fails or is stopped.
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { LEAD } from "./protocol.js";
 import type { Heard, Message } from "./types.js";
 
 type SessionEvent = Parameters<Parameters<AgentSession["subscribe"]>[0]>[0];
@@ -14,10 +15,6 @@ interface Letter {
   /** The text Pi queued, which its input handlers may have changed; matches the message handed over. */
   queued?: string;
 }
-
-// Leads the message, so none is taken for a command; an answer to it alone would drop the first one
-const LEAD =
-  "A message for you, sent while you work (only your last message is returned, so finish with your whole answer):";
 
 const textOf = (
   content: string | readonly { type: string; text?: string }[],
@@ -89,8 +86,9 @@ export function createInbox(
         started = true;
         for (const letter of unread) steer(letter);
       } else if (event.type === "queue_update") {
+        // The last one: an input handler may queue its own message before Pi queues ours
         if (inFlight && event.steering.length > depth)
-          inFlight.queued ??= event.steering.at(-1);
+          inFlight.queued = event.steering.at(-1);
         depth = event.steering.length;
       } else if (
         event.type === "message_start" &&

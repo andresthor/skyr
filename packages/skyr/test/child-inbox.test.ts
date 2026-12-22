@@ -195,7 +195,7 @@ test("messages sent after the last model call get a prompt of their own, and its
   expect(result).toMatchObject({ status: "done", text: "answer with them" });
 });
 
-test("a late message an extension then keeps from the model fails the run", async () => {
+test("a late message an extension then keeps from the model leaves the finished answer, with why", async () => {
   const run = child([() => fauxAssistantMessage("first answer")], {
     extension: (send) => (pi) => {
       atSettle(note("a", "late"))(send)(pi);
@@ -209,10 +209,53 @@ test("a late message an extension then keeps from the model fails the run", asyn
   });
   const result = await run.result;
 
-  expect(result.status).toBe("failed");
-  expect(result.error).toContain("kept a message");
+  expect(result).toMatchObject({
+    status: "done",
+    text: "first answer",
+    error: undefined,
+    late: expect.stringContaining("kept a message"),
+  });
   expect(run.log).toContain("a taken");
   expect(run.log).not.toContain("a read");
+});
+
+test("a late message whose turn fails at the provider leaves the finished answer, with why", async () => {
+  const run = child(
+    [
+      () => fauxAssistantMessage("first answer"),
+      () =>
+        fauxAssistantMessage("half of", {
+          stopReason: "error",
+          errorMessage: "400 invalid request",
+        }),
+    ],
+    { extension: atSettle(note("a")) },
+  );
+
+  expect(await run.result).toMatchObject({
+    status: "done",
+    text: "first answer",
+    error: undefined,
+    late: "400 invalid request",
+  });
+});
+
+test("a stop during a late message's turn is still a stop", async () => {
+  const stop = new AbortController();
+  const run = child(
+    [
+      () => fauxAssistantMessage("first answer"),
+      () => {
+        stop.abort();
+        return fauxAssistantMessage("cut", { stopReason: "aborted" });
+      },
+    ],
+    { extension: atSettle(note("a")), signal: stop.signal },
+  );
+  const result = await run.result;
+
+  expect(result.status).toBe("aborted");
+  expect(result.late).toBeUndefined();
 });
 
 test("a message an extension takes at once is never reported", async () => {

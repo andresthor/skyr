@@ -25,7 +25,8 @@ configure.
 
 After work of 30 s or more, skyr waits three quiet seconds and rings the terminal bell and sends an OSC 9 notification, once the
 agent has settled and no subagent or shell is still running. A new message starts the clock again;
-Esc rings nothing, and neither does stopping the last job yourself. It rings whether or not you are looking, since Pi does not say. While a shell
+Esc rings nothing, and neither does a background job that ends without the agent
+hearing of it again, such as a shell you stop yourself. It rings whether or not you are looking, since Pi does not say. While a shell
 such as a dev server stays up, it does not ring. `"notify": false` in `skyr.json` turns it off.
 
 ## Fork into a pane

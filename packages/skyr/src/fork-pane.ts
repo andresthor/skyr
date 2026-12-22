@@ -75,9 +75,12 @@ function carried(argv: readonly string[]): string[] {
 /** Extensions' own flags, which may limit what they do: `--plan`, `--ssh host`. */
 async function extensionFlags(argv: string[]): Promise<string[]> {
   const { parseArgs } = await loadPi();
-  return [...parseArgs(argv).unknownFlags].flatMap(([name, value]) =>
-    value === true ? [`--${name}`] : [`--${name}`, String(value)],
-  );
+  return [...parseArgs(argv).unknownFlags].flatMap(([name, value]) => {
+    // Pi's own, taken before it parses; PI_CODING_AGENT_DIR carries it, absolute
+    if (name === "agent-dir") return [];
+    // One word, so a value starting with `-` or `@` stays this flag's
+    return value === true ? [`--${name}`] : [`--${name}=${value}`];
+  });
 }
 
 /** This `pi`, by the files it runs from; a Bun build's script exists only inside its executable. */

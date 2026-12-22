@@ -65,8 +65,8 @@ function ring(cwd: string): void {
 export function registerNotify(pi: ExtensionAPI, work: BackgroundWork): void {
   // When the work the user waits on began; kept while background jobs outlast the agent
   let since: number | undefined;
-  // The agent settled with jobs still running
-  let outlasted = false;
+  // Where the agent settled with jobs still running
+  let outlasted: ExtensionContext | undefined;
   let quiet: NodeJS.Timeout | undefined;
   const hush = () => clearTimeout(quiet);
   const later = (then: () => void) => {
@@ -86,18 +86,25 @@ export function registerNotify(pi: ExtensionAPI, work: BackgroundWork): void {
   // Runs off a timer, outside any handler: a session replaced meanwhile throws, with nothing to say
   const end = (ctx: ExtensionContext) => void finish(ctx).catch(() => {});
 
-  // Jobs that end with no turn after them were stopped by the user, or follow their Esc: they are here
-  work.onChange(() => {
-    if (!outlasted || work.running()) return;
+  // No turn after the last job: its end was not news, as when the user stopped it
+  const drop = (ctx: ExtensionContext) =>
     later(() => {
-      since = undefined;
+      try {
+        // A report waits out a compaction, and so does this
+        if (!ctx.isIdle()) return drop(ctx);
+        since = undefined;
+      } catch {
+        // The session was replaced, and its clock went with it
+      }
     });
+  work.onChange(() => {
+    if (outlasted && !work.running()) drop(outlasted);
   });
 
   pi.on("session_start", async (_event, ctx) => {
     hush();
     since = undefined;
-    outlasted = false;
+    outlasted = undefined;
     const value = await readSkyrSection("notify");
     if (value !== undefined && typeof value !== "boolean")
       ctx.ui.notify("skyr.json: notify must be true or false", "warning");
@@ -110,14 +117,14 @@ export function registerNotify(pi: ExtensionAPI, work: BackgroundWork): void {
   });
   pi.on("agent_start", () => {
     hush();
-    outlasted = false;
+    outlasted = undefined;
     since ??= Date.now();
   });
   pi.on("agent_settled", (event, ctx) => {
     if (!canDraw(ctx)) return;
     // Esc was the user's own, so there is nothing to tell them
     if (event.aborted) since = undefined;
-    outlasted = work.running();
+    outlasted = work.running() ? ctx : undefined;
     later(() => end(ctx));
   });
 }

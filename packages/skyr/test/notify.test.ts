@@ -39,11 +39,12 @@ function notifier(mode = "tui") {
     } as never,
     work,
   );
+  let idle = true;
   const ctx = {
     mode,
     hasUI: true,
     cwd: "/work/skyr",
-    isIdle: () => true,
+    isIdle: () => idle,
     ui: { notify() {} },
   };
   const emit = async (name: string, event: object = {}) => {
@@ -60,6 +61,9 @@ function notifier(mode = "tui") {
     rows,
     emit,
     quiet,
+    busy(next: boolean) {
+      idle = !next;
+    },
     /** The last job ends, as the bar hears it. */
     end() {
       rows.length = 0;
@@ -153,4 +157,21 @@ test("notify false in skyr.json keeps it quiet", async () => {
   );
   await n.run(40);
   expect(n.out).toEqual([]);
+});
+
+test("a job that ends and reports rings once, a compaction in between or not", async () => {
+  for (const compacting of [false, true]) {
+    const n = notifier();
+    n.rows.push({ id: "1" } as BarRow);
+    await n.run(40);
+    n.busy(compacting);
+    n.end();
+    // The report turn follows at once, or only when the compaction is over
+    if (compacting) await n.quiet();
+    if (compacting) await n.quiet();
+    n.busy(false);
+    await n.run(2);
+    expect(n.out).toHaveLength(1);
+    vi.restoreAllMocks();
+  }
 });

@@ -141,8 +141,10 @@ test("what walls a session off or keeps it offline goes to the pane", async () =
 });
 
 test("an extension's own flags go along, and nothing after a --", async () => {
-  const { flags } = await started(["--plan", "--ssh=box", "--", "--no-mcp"]);
-  expect(flags).toEqual(["--plan", "--ssh", "box"]);
+  const { flags } = await started(
+    "--agent-dir d --plan --ssh box --x=-v -- --no-mcp".split(" "),
+  );
+  expect(flags).toEqual(["--plan", "--ssh=box", "--x=-v"]);
 });
 
 test("every flag this Pi keeps for a resume command reaches the pane", async () => {

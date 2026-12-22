@@ -15,7 +15,8 @@ export type Outcome = { kept: readonly KeptFile[] } & (
       prompt: string;
       restored: readonly string[];
     }
-  | { scope: "undo"; restored: readonly string[] }
+  /** `undo` is the whole last rewind, `earlier` only what an older one took. */
+  | { scope: "undo" | "earlier"; restored: readonly string[] }
 );
 
 const MODEL_FILES = 50;
@@ -57,6 +58,8 @@ export function summaryOf(outcome: Outcome): string {
       : "";
   if (scope === "undo")
     return `rewind: undid the last rewind of ${files}${stays}${undo}`;
+  if (scope === "earlier")
+    return `rewind: brought back ${files}${stays}${undo}`;
   return `rewind: took back ${files}${scope === "both" ? " and the chat" : ""}${stays}${undo}`;
 }
 
@@ -75,11 +78,11 @@ export function noteOf(outcome: Outcome): string | undefined {
     ),
     MODEL_FILES,
   );
-  if (outcome.scope === "files" || outcome.scope === "undo")
+  if (outcome.scope !== "chat" && outcome.scope !== "both")
     return [
-      outcome.scope === "undo"
-        ? `The user undid their last rewind of the files. These files are again as they were right before it, or gone if they were not there then: ${names(outcome.restored) || "none"}.`
-        : `The user took back your file changes since their message ${quoted(outcome.prompt, 200)}. These files are again as they were before it, or gone if you had made them: ${names(outcome.restored) || "none"}.`,
+      outcome.scope === "files"
+        ? `The user took back your file changes since their message ${quoted(outcome.prompt, 200)}. These files are again as they were before it, or gone if you had made them: ${names(outcome.restored) || "none"}.`
+        : `The user undid an earlier rewind of the files. These files were just written, or removed: ${names(outcome.restored) || "none"}.`,
       ...(stayed ? [`These stay as they are now: ${stayed}.`] : []),
       reread,
     ].join("\n");

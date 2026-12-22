@@ -9,9 +9,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { planUndo, type Stretch } from "../src/rewind/plan.js";
+import type { Stretch } from "../src/rewind/plan.js";
 import { createRecorder, type RewindRecord } from "../src/rewind/recorder.js";
 import { restoreFiles } from "../src/rewind/restore.js";
+import { offersOf } from "../src/rewind/taken.js";
 import { diff, gitRepo, opened, put, scratchDir } from "./rewind.js";
 
 async function recording(files: Record<string, string> = {}, sub = "") {
@@ -309,8 +310,8 @@ test("a rewind that dies halfway can be undone from what was recorded", async ()
   ).rejects.toThrow("died");
   const [record] = r.records;
   if (record?.type !== "undo") throw new Error("no record");
-  const plan = await planUndo(r.store, record, await r.store.take());
-  await restoreFiles(r.store, plan.back, r.repo);
+  const [offer] = await offersOf(r.store, [record], await r.store.take());
+  await restoreFiles(r.store, offer?.plan.back ?? [], r.repo);
   expect(readFileSync(join(r.repo, "a"), "utf8")).toBe("2");
 });
 

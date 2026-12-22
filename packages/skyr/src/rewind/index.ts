@@ -13,18 +13,19 @@ import type { PiModule } from "../pi.js";
 import { canDraw } from "../ui/caps.js";
 import { describeCause, oneLine } from "../ui/text.js";
 import { type Choice, openRewindBox } from "./box.js";
-import { planRewind, planUndo, type RewindPlan, sizesOf } from "./plan.js";
+import { planRewind, type RewindPlan, sizesOf } from "./plan.js";
 import { createRecorder, type Recorder } from "./recorder.js";
 import { restoreFiles } from "./restore.js";
 import {
   ENTRY,
-  lastRewind,
   type PromptPoint,
   promptsOf,
   recordOf,
+  recordsOf,
   type StoredRecord,
 } from "./session.js";
 import { openSnapshots, type SnapshotStore, TooBigError } from "./snapshots.js";
+import { type Offer, offersOf, rewindsIn } from "./taken.js";
 import { noteOf, type Outcome, summaryOf } from "./words.js";
 
 const NOTE_TYPE = "skyr-rewind-note";
@@ -183,7 +184,7 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
 
   async function goBack(
     ctx: ExtensionCommandContext,
-    { prompt, scope, plan }: Choice,
+    { prompt, offer, scope, plan }: Choice,
   ): Promise<void> {
     // A background answer can have started a run while the box was open. One that starts from
     // here on waits: its first writing call queues behind the restore
@@ -207,8 +208,10 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       kept: plan?.kept ?? [],
     };
     let failure = "";
-    if (!prompt) outcome = { scope: "undo", ...(await restore(plan, cwd)) };
-    else if (scope !== "chat")
+    if (!prompt) {
+      const done = await restore(plan, cwd);
+      outcome = { scope: offer?.whole ? "undo" : "earlier", ...done };
+    } else if (scope !== "chat")
       try {
         const done = await restore(plan, cwd);
         outcome = { scope, prompt: prompt.text, ...done };
@@ -242,14 +245,26 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       await saving?.recorder.flush();
       const store = saving?.store;
       const prompts = promptsOf(ctx.sessionManager, store?.id);
-      const undoable = store && lastRewind(ctx.sessionManager, store.id);
-      if (prompts.length === 0 && !undoable)
-        return refuse("no prompt to go back to yet");
+      let offers: Offer[] = [];
+      let failure: string | undefined;
+      try {
+        const rewinds = store
+          ? rewindsIn(recordsOf(ctx.sessionManager, store.id))
+          : [];
+        if (store && rewinds.length > 0)
+          offers = await offersOf(store, rewinds, await store.take());
+      } catch (error: unknown) {
+        failure = oneLine(describeCause(error), 200);
+      }
+      if (prompts.length === 0 && offers.length === 0)
+        return refuse(failure ?? "no prompt to go back to yet");
+      const noFiles = store
+        ? failure
+        : (off ?? "still looking at them for the first time");
       const choice = await openRewindBox(ctx.ui, pi.getThinkingLevel(), {
         prompts,
-        ...(store
-          ? {}
-          : { noFiles: off ?? "still looking at them for the first time" }),
+        offers,
+        ...(noFiles === undefined ? {} : { noFiles }),
         async sizes() {
           if (!store) return [];
           const sizes = await sizesOf(
@@ -260,15 +275,6 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
         },
         plan: (prompt) =>
           store ? plan(store, prompt) : Promise.reject(new Error("not saved")),
-        ...(undoable
-          ? {
-              undo: async () =>
-                checked(
-                  store,
-                  await planUndo(store, undoable, await store.take()),
-                ),
-            }
-          : {}),
       });
       if (!choice) return;
       try {

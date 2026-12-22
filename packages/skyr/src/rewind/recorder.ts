@@ -248,7 +248,15 @@ export function createRecorder(
         );
         if ((await store.missing(replaced)).length > 0)
           throw new Error("the files as they are now could not be saved");
-        save({ type: "undo", snapshot: from, files });
+        save({
+          type: "undo",
+          snapshot: from,
+          files: files.map(({ path, before, after }) => ({
+            path,
+            before,
+            after,
+          })),
+        });
         const done = await restore();
         // Without this record a later rewind takes these changes for the user's, and keeps them
         await store

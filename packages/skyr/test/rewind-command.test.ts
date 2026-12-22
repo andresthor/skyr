@@ -293,7 +293,7 @@ test("the last rewind can be undone, and the model learns the files are back", a
   expect(s.read("a.txt")).toBe("1");
   const sent = (await s.nextRequest()).join("\n");
   expect(sent).toContain("make a");
-  expect(sent).toMatch(/undid their last rewind.*"a\.txt"/s);
+  expect(sent).toMatch(/undid an earlier rewind.*"a\.txt"/s);
 });
 
 test("a rewind to the first prompt, which leaves no prompt to go back to, can be undone", async () => {

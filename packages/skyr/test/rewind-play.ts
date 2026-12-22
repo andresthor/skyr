@@ -3,57 +3,83 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   planRewind,
-  planUndo,
   type RewindPlan,
   type Stretch,
 } from "../src/rewind/plan.js";
-import { createRecorder, type UndoRecord } from "../src/rewind/recorder.js";
+import { createRecorder, type RewindRecord } from "../src/rewind/recorder.js";
 import { restoreFiles } from "../src/rewind/restore.js";
+import { offersOf, rewindsIn } from "../src/rewind/taken.js";
 import { gitRepo, opened, put, scratchDir } from "./rewind.js";
+import { fakeStore } from "./rewind-fake-store.js";
 
 /** A repo holding `files`, with the chosen point right after they were written. */
 export async function session(
   files: Record<string, string> = {},
   prepare: (repo: string) => void = () => {},
+  { fake = false } = {},
 ) {
-  const repo = gitRepo("rewind-repo-");
+  const repo = fake ? scratchDir("rewind-plain-") : gitRepo("rewind-repo-");
   put(repo, files);
   prepare(repo);
-  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const store = fake
+    ? fakeStore(repo)
+    : await opened(scratchDir("rewind-agent-"), repo);
   const start = await store.take();
   const stretches: Stretch[] = [];
-  let undoable: UndoRecord | undefined;
+  const records: RewindRecord[] = [];
   const recorder = createRecorder(
     store,
     repo,
     (record) => {
-      if (record.type === "undo") undoable = record;
-      else if (record.type !== "point") stretches.push(record.stretch);
+      records.push(record);
+      if (record.type === "work" || record.type === "restore")
+        stretches.push(record.stretch);
     },
     (cause) => {
       throw cause;
     },
   );
   const at = (path: string) => join(repo, path);
-  const restore = async (plan: RewindPlan) => {
-    const done = await recorder.during(plan.back, () =>
-      restoreFiles(store, plan.back, repo),
-    );
+  /** `diesAfter` cuts it off once that many files are done. */
+  const restore = async (plan: RewindPlan, diesAfter?: number) => {
+    const files = plan.back.slice(0, diesAfter);
+    const cut = new Error("Pi died");
+    let done: Awaited<ReturnType<typeof restoreFiles>> | undefined;
+    await recorder
+      .during(plan.back, async () => {
+        done = await restoreFiles(store, files, repo);
+        if (diesAfter !== undefined) throw cut;
+        return done;
+      })
+      .catch((error: unknown) => {
+        if (error !== cut) throw error;
+      });
     return {
-      back: [...done.restored].sort(),
-      kept: [...plan.kept, ...done.kept].map(({ path }) => path).sort(),
+      back: [...(done?.restored ?? [])].sort(),
+      kept: [...plan.kept, ...(done?.kept ?? [])].map((k) => k.path).sort(),
     };
   };
-  const plan = async () => {
+  const plan = async (point = { snapshot: start, done: 0 }) => {
     await recorder.flush();
-    return planRewind(store, start, stretches, await store.take());
+    const since = stretches.slice(point.done);
+    return planRewind(store, point.snapshot, since, await store.take());
   };
+  const offers = async () =>
+    offersOf(store, rewindsIn(records), await store.take());
   return {
     repo,
     at,
     store,
     stretches,
+    records,
     plan,
+    offers,
+    restore,
+    /** A prompt to go back to later, for `plan`. */
+    async point() {
+      await recorder.flush();
+      return { snapshot: await store.take(), done: stretches.length };
+    },
     /** The agent's edit tool writes these files; `meanwhile` is what you save as it does. */
     async edits(
       changed: Record<string, string>,
@@ -100,8 +126,9 @@ export async function session(
             : [`${path} ${stats.mode} ${readFileSync(at(path), "utf8")}`];
         }),
     async undo() {
-      if (!undoable) throw new Error("no rewind to undo");
-      return restore(await planUndo(store, undoable, await store.take()));
+      const [offer] = await offers();
+      if (!offer?.whole) throw new Error("no rewind to undo");
+      return restore(offer.plan);
     },
   };
 }

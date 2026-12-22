@@ -3,6 +3,7 @@
 // that took back everything it could.
 import { copyFileSync, renameSync, rmSync } from "node:fs";
 import { expect, test } from "vitest";
+import { rewindsIn } from "../src/rewind/taken.js";
 import { git, put } from "./rewind.js";
 import { session } from "./rewind-play.js";
 
@@ -232,4 +233,97 @@ test.each(Object.entries(CASES))("%s", async (_name, { files, play, mine }) => {
   expect(s.disk()).not.toEqual(before);
   await s.undo();
   expect(s.disk()).toEqual(before);
+});
+
+test("a file comes back into a folder that is ignored again", async () => {
+  const s = await session({ ".gitignore": "lib/\n" });
+  await s.edits({ ".gitignore": "# none\n" });
+  await s.edits({ "lib/a.ts": "agent a", "lib/b.ts": "agent b" });
+  put(s.repo, { "lib/b.ts": "agent b and mine" });
+  const before = s.disk();
+  expect((await s.rewind()).kept).toEqual(["lib/b.ts"]);
+  await s.undo();
+  expect(s.disk()).toEqual(before);
+});
+
+test("nor over one of yours that is ignored", async () => {
+  const s = await session({ ".gitignore": "lib/\n" });
+  await s.edits({ ".gitignore": "# none\n" });
+  await s.edits({ "lib/a.ts": "agent a" });
+  await s.rewind();
+  put(s.repo, { "lib/a.ts": "my own" });
+  await s.undo();
+  expect(["lib/a.ts", "lib/a.rewound.ts"].map(s.read)).toEqual([
+    "my own",
+    "agent a",
+  ]);
+});
+
+test("what an earlier rewind took is still on offer after later rewinds, undos and edits, until it is back", async () => {
+  const s = await session({ a: "one", b: "one b" });
+  await s.edits({ a: "two", b: "two b" });
+  await s.rewind();
+  await s.edits({ made: "later work" });
+  await s.rewind();
+  put(s.repo, { b: "mine" });
+  const [last, earlier, ...none] = await s.offers();
+  expect(last).toMatchObject({
+    whole: true,
+    plan: { back: [{ path: "made" }] },
+  });
+  expect(earlier).toMatchObject({
+    whole: false,
+    plan: { back: [{ path: "a" }, { path: "b.rewound", beside: "b" }] },
+  });
+  expect(none).toEqual([]);
+  if (earlier) await s.restore(earlier.plan);
+  expect(["a", "b", "b.rewound", "made"].map(s.read)).toEqual([
+    "two",
+    "mine",
+    "two b",
+    undefined,
+  ]);
+  // Now the newest is the one just done, and only the other rewind's file is still away
+  expect((await s.offers()).slice(1)).toMatchObject([
+    { plan: { back: [{ path: "made" }] } },
+  ]);
+});
+
+test("a taken file whose folder is now a file of yours comes back beside that", async () => {
+  const s = await session();
+  await s.edits({ "docs/guide.md": "the guide" });
+  await s.rewind();
+  put(s.repo, { docs: "mine" });
+  expect(await s.undo()).toEqual({ back: ["guide.rewound.md"], kept: [] });
+  expect([s.read("docs"), s.read("guide.rewound.md")]).toEqual([
+    "mine",
+    "the guide",
+  ]);
+});
+
+test("a taken file whose saved copy has expired is named, and the rest come back", async () => {
+  const s = await session({}, () => {}, { fake: true });
+  await s.edits({ a: "agent a", b: "agent b" });
+  await s.rewind();
+  const [record] = rewindsIn(s.records);
+  const lost = record?.files[0]?.after?.oid ?? "";
+  s.store.missing = async (oids) => oids.filter((oid) => oid === lost);
+  expect((await s.offers())[0]?.plan).toMatchObject({
+    back: [{ path: record?.files[1]?.path }],
+    kept: [{ path: record?.files[0]?.path, why: "its saved copy is gone" }],
+  });
+});
+
+test("a rewind that found every file changed under it has nothing to undo, and hides no other", async () => {
+  const s = await session({ a: "one" });
+  await s.edits({ made: "agent" });
+  await s.rewind();
+  await s.runs(() => renameSync(s.at("a"), s.at("b")));
+  const plan = await s.plan();
+  // You undo the agent's rename yourself while the box is open
+  renameSync(s.at("b"), s.at("a"));
+  expect((await s.restore(plan)).back).toEqual([]);
+  expect(await s.offers()).toMatchObject([
+    { whole: true, plan: { back: [{ path: "made" }] } },
+  ]);
 });

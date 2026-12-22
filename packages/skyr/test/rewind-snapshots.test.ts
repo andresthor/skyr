@@ -4,8 +4,10 @@ import {
   chmodSync,
   existsSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -365,6 +367,22 @@ test("a sparse clone that never fetched some folders opens without asking a remo
   const a = await store.take();
   put(clone, { "a/x": "2" });
   expect(await diff(store, a, await store.take())).toEqual(["~a/x"]);
+});
+
+test("a repo opens while a tracked folder is replaced by a link", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { ".gitignore": "*.gen\n", "d/x": "1", "kept.gen": "1" });
+  git(repo, "add", "-f", ".");
+  git(repo, "commit", "-qm", "x");
+  renameSync(join(repo, "d"), join(repo, "e"));
+  symlinkSync("e", join(repo, "d"));
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { "e/x": "2", "kept.gen": "2" });
+  expect(await diff(store, a, await store.take())).toEqual([
+    "~e/x",
+    "~kept.gen",
+  ]);
 });
 
 test("a repo without a commit inside this one does not stop the saving", async () => {

@@ -15,9 +15,17 @@ Where what the model remembers no longer matches the files, it gets a note that 
 ## Undoing a rewind
 
 Before a rewind changes any file, it saves all of them as they are and notes that in the session. If
-that fails, it changes nothing. So every rewind of files can be undone, also when Pi died in the
-middle of it: the first row of the list brings each file back to what it was, unless it changed
-again since. Undoing twice does the rewind again. The chat is not part of it.
+that fails, it changes nothing. So whatever a rewind took can come back, also when Pi died in the
+middle of it, for as long as the saved copies are kept:
+
+- **The first row of the list** undoes the last rewind. Undoing twice does it again.
+- **Rows below your prompts** bring back what earlier rewinds took, as long as it is nowhere else on
+  disk.
+- **A file of yours is never overwritten.** Where something else has the name by now, the taken file
+  comes back beside it, for example as `shop.rewound.js`.
+
+The chat is not part of it, and the rows show only in the session the rewind was made in, or when
+you resume that.
 
 One line after each rewind says what went back, what was kept and why, and how to undo it.
 
@@ -45,7 +53,8 @@ jobs counts as not the agent's, so it stays, unless it was done while a `bash` c
 
 ## What it can't tell or bring back
 
-Undoing the rewind brings back every file it took wrongly.
+Undoing the rewind brings back every file it took wrongly. In a repo where thousands of files changed,
+comparing them can take a few seconds.
 
 - **Whatever is written while a `bash` call runs** counts as the agent's, whether you, a subagent, a
   background job or another program wrote it. The box lists files changed by commands under their
@@ -55,7 +64,7 @@ Undoing the rewind brings back every file it took wrongly.
   original is gone by then. The same goes for one copied out of an ignored folder that is still there.
 - Ignored files, files outside the repo, commits, branches and the stash are never touched.
 - Lines of yours that the agent both moved to another file and changed go with that file, unless it
-  removed yours altogether. So do files from a branch it merged with `--squash` and then deleted.
+  removed yours altogether and the other file is new. So do files from a branch it merged with `--squash` and then deleted.
 - When a file can't be put back, for example in a read-only folder, that rewind deletes no file.
 - A deleted file comes back with default permissions; only the executable bit is saved.
 - Empty folders are not saved: one the agent removed stays gone, and one it made stays. A folder

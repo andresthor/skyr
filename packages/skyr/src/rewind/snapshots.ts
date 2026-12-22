@@ -107,6 +107,8 @@ export interface SnapshotStore {
   texts(oids: readonly string[]): Promise<Map<string, string>>;
   /** Every file version in the repo's stashes, with its text as `texts` would give it. */
   stashed(): Promise<{ path: string; oid: string; text?: string }[]>;
+  /** The blob ids of all files in `snapshot`. */
+  contents(snapshot: Snapshot): Promise<Set<string>>;
   /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
   hides(snapshot: Snapshot, path: string): Promise<boolean>;
   /** Stops whatever git is doing and leaves one index behind for the next session. */
@@ -168,10 +170,35 @@ const textOf = ({ stdout }: { stdout: Buffer }) => stdout.toString().trim();
 /** The records of git's `-z` output. */
 const records = (out: Buffer) => out.toString().split("\0").filter(Boolean);
 
-/** In the user's repo; its config may name a monitor to run. */
-const LIST_TRACKED = [
-  ...["-c", "core.fsmonitor=false", "ls-files", "--cached", "-t", "-z"],
-];
+/** In the user's repo, whose config may name a monitor to run. */
+const LIST_FILES = ["-c", "core.fsmonitor=false", "ls-files", "--cached", "-z"];
+
+/** What the user's repo tracks although ignored. */
+async function trackedIgnored(cwd: string, signal: AbortSignal) {
+  const list = async (args: readonly string[], input?: string) =>
+    records(
+      (
+        await git(args, {
+          cwd,
+          signal,
+          accept: args[0] === "check-ignore" ? [1] : [],
+          ...(input === undefined ? {} : { input }),
+        })
+      ).stdout,
+    );
+  try {
+    return await list([...LIST_FILES, "--ignored", "--exclude-standard"]);
+  } catch (error: unknown) {
+    if (signal.aborted) throw error;
+    // It wants the `.gitignore` of folders that a sparse clone never fetched
+    const tracked = await list([...LIST_FILES, "-t"]);
+    const here = tracked.filter((entry) => !entry.startsWith("S "));
+    return list(
+      ["check-ignore", "--no-index", "--stdin", "-z"],
+      joined(here.map((entry) => entry.slice(2))),
+    );
+  }
+}
 
 const LIST_STASHES = [
   ...["-c", "log.showSignature=false", "stash", "list", "--format=%H"],
@@ -241,22 +268,10 @@ async function readRepo(cwd: string, signal: AbortSignal) {
     isAbsolute(global) ? await readOr(global, "") : "",
     await readOr(exclude, ""),
   ].join("\n");
-  // Not `ls-files --ignored`: it wants the `.gitignore` of folders a sparse clone never fetched
-  const tracked = records(
-    (await git(LIST_TRACKED, { cwd: top, signal })).stdout,
-  );
-  const listed = await git(["check-ignore", "--no-index", "--stdin", "-z"], {
-    cwd: top,
-    signal,
-    accept: [1],
-    input: joined(
-      tracked.filter((entry) => !entry.startsWith("S ")).map((e) => e.slice(2)),
-    ),
-  });
   return {
     root: await realpath(top),
     excludes,
-    trackedIgnored: records(listed.stdout),
+    trackedIgnored: await trackedIgnored(top, signal),
   };
 }
 
@@ -700,6 +715,12 @@ export async function openSnapshots(
       );
     },
     blob,
+    async contents({ tree }) {
+      const { stdout } = await run(["ls-tree", "-r", "-z", tree]);
+      return new Set(
+        records(stdout).map((entry) => entry.split(/[ \t]/, 3)[2] ?? ""),
+      );
+    },
     texts: (oids) => texts(oids),
     stashed,
     hides,

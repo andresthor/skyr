@@ -2,7 +2,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isRecord } from "../guards.js";
 import type { Stretch } from "./plan.js";
-import type { RewindRecord, UndoRecord } from "./recorder.js";
+import type { RewindRecord } from "./recorder.js";
 import type { Snapshot } from "./snapshots.js";
 
 export const ENTRY = "skyr-rewind";
@@ -137,15 +137,13 @@ export function promptsOf(
   return found;
 }
 
-/** The latest rewind of the files, on any branch of the chat, when `store` holds it. */
-export function lastRewind(
+/** All records of `store`, on any branch of the chat, oldest first. */
+export const recordsOf = (
   session: Pick<Session, "getEntries">,
   store: string,
-): UndoRecord | undefined {
-  const rewinds = session
+): StoredRecord[] =>
+  session
     .getEntries()
     .map(recordOf)
-    .flatMap((r) => (r?.type === "undo" ? [r] : []));
-  const last = rewinds.at(-1);
-  return last?.store === store ? last : undefined;
-}
+    .filter((r) => r !== undefined)
+    .filter((r) => r.store === store);

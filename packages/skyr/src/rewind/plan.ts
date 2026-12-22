@@ -3,8 +3,7 @@
  * the agent first touched it was the agent's; whatever is unclear is kept and named.
  */
 import { findHolders, oidOf } from "./holders.js";
-import type { UndoRecord } from "./recorder.js";
-import { type FileReturn, type KeptFile, NOT_FIRST } from "./restore.js";
+import type { FileReturn, KeptFile } from "./restore.js";
 import {
   type Sight,
   type Snapshot,
@@ -32,6 +31,8 @@ export interface Stretch {
 export interface BackFile extends FileReturn {
   /** Changed while a command ran, so an edit the user saved meanwhile would go with it. */
   byCommand: boolean;
+  /** `path` is a new name, since something else has this one. */
+  beside?: string;
 }
 
 export interface RewindPlan {
@@ -139,7 +140,7 @@ export async function planRewind(
       const held =
         !byAgent || uncertain
           ? oidOf(after)
-          : track.removed && track.yours.length > 0
+          : track.removed && (track.others ?? track.unclear) !== undefined
             ? oidOf(before)
             : undefined;
       if (held !== undefined) track.yours.push(held);
@@ -209,45 +210,4 @@ export async function planRewind(
         why: "ignored or unreadable, so it was never saved",
       });
   return plan;
-}
-
-/**
- * Plans the way back over a rewind, from what was recorded before it: each file it changed returns
- * to what it was, unless it changed again by `now`, whoever did that.
- */
-export async function planUndo(
-  store: Pick<SnapshotStore, "changes">,
-  { snapshot, files }: Pick<UndoRecord, "snapshot" | "files">,
-  now: Snapshot,
-): Promise<RewindPlan> {
-  const [changes = []] = await store.changes([[snapshot, now]]);
-  const current = new Map(changes.map(({ path, after }) => [path, after]));
-  const plan: RewindPlan = { back: [], kept: [] };
-  /** A file that would have come back stays away, so its content may only be under another name. */
-  let stuck = false;
-  for (const { path, before: rewound, after: earlier } of files) {
-    const at = current.has(path) ? (current.get(path) ?? null) : earlier;
-    if (sameState(at, earlier)) continue;
-    if (sameState(at, rewound))
-      plan.back.push({
-        path,
-        before: earlier,
-        after: rewound,
-        byCommand: false,
-      });
-    else {
-      const why = at === "unseen" ? NOT_SEEN : "changed since that rewind";
-      plan.kept.push({ path, why });
-      if (earlier !== null) stuck = true;
-    }
-  }
-  if (!stuck) return plan;
-  const deletes = plan.back.filter(({ before }) => before === null);
-  return {
-    back: plan.back.filter(({ before }) => before !== null),
-    kept: [
-      ...plan.kept,
-      ...deletes.map(({ path }) => ({ path, why: NOT_FIRST })),
-    ],
-  };
 }

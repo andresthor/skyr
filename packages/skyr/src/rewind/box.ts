@@ -6,7 +6,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { type Glyphs, glyphsOf } from "../ui/caps.js";
 import { fitToWidth } from "../ui/fit.js";
-import { plural } from "../ui/format.js";
+import { formatClock, plural } from "../ui/format.js";
 import { keyName } from "../ui/hint.js";
 import { selected, styled, type Token } from "../ui/palette.js";
 import {
@@ -18,28 +18,30 @@ import {
 import { describeCause, oneLine, sanitize } from "../ui/text.js";
 import type { RewindPlan, WorkSize } from "./plan.js";
 import type { PromptPoint } from "./session.js";
+import type { Offer } from "./taken.js";
 
 /** `chat` leaves the files as they are. */
 type Scope = "both" | "files" | "chat";
 
 export interface Choice {
-  /** Absent to undo the last rewind; `scope` is `files` then. */
+  /** Absent to bring back what a rewind took; `scope` is `files` then. */
   prompt?: PromptPoint;
+  offer?: Offer;
   scope: Scope;
   /** Absent when the files could not be looked at; `scope` is `chat` then. */
   plan?: RewindPlan;
 }
 
 export interface BoxSource {
-  /** Newest first; none only where there is a rewind to undo. */
+  /** Newest first; none only where there is an offer. */
   prompts: readonly PromptPoint[];
   /** Why no files can be taken back at all, when that is so. */
   noFiles?: string;
   /** The agent's work for each prompt, in their order; undefined where none was saved. */
   sizes(): Promise<(WorkSize | undefined)[]>;
   plan(prompt: PromptPoint): Promise<RewindPlan>;
-  /** Plans the way back over the last rewind; absent when there is none to undo. */
-  undo?(): Promise<RewindPlan>;
+  /** What earlier rewinds took and can bring back. */
+  offers: readonly Offer[];
 }
 
 const ERROR_CHARS = 200;
@@ -55,8 +57,9 @@ type Step =
   | { name: "prompts" }
   | {
       name: "scope";
-      /** Absent for undoing the last rewind. */
+      /** Absent for an offer. */
       prompt?: PromptPoint;
+      offer?: Offer;
       plan?: RewindPlan;
       failure?: string;
       picked: number;
@@ -69,6 +72,11 @@ const LABELS: Record<Scope, string> = {
   files: "files only",
   chat: "chat only",
 };
+
+const labelOf = ({ whole, at, plan }: Offer): string =>
+  whole
+    ? "undo the last rewind of the files"
+    : `bring back ${plural(plan.back.length, "file")} the rewind at ${formatClock(new Date(at))} took`;
 
 const groupsOf = ({ back, kept }: RewindPlan): Group[] =>
   [
@@ -85,9 +93,13 @@ const groupsOf = ({ back, kept }: RewindPlan): Group[] =>
   ]
     .map(({ files, ...group }) => ({
       ...group,
-      files: files.map(({ path, before }) => ({
+      files: files.map(({ path, before, beside }) => ({
         path,
-        ...(before === null ? { note: "removed" } : {}),
+        ...(before === null
+          ? { note: "removed" }
+          : beside === undefined
+            ? {}
+            : { note: `was ${beside}, which is something else now` }),
       })),
     }))
     .concat({
@@ -99,8 +111,11 @@ const groupsOf = ({ back, kept }: RewindPlan): Group[] =>
 
 class RewindBox implements PanelContent {
   private step: Step = { name: "prompts" };
-  /** The rows of the first step; undefined is the one that undoes the last rewind. */
-  private readonly targets: readonly (PromptPoint | undefined)[];
+  /** The rows of the first step: undoing the last rewind, the prompts, then older rewinds. */
+  private readonly targets: readonly (
+    | { prompt: PromptPoint; index: number }
+    | { offer: Offer }
+  )[];
   private cursor: number;
   /** First row in view of the prompt list, and how many fit. */
   private top = 0;
@@ -116,8 +131,16 @@ class RewindBox implements PanelContent {
     private readonly choose: (choice: Choice) => void,
   ) {
     this.glyphs = glyphsOf(panel.paint.mode);
-    this.targets = [...(source.undo ? [undefined] : []), ...source.prompts];
-    this.cursor = source.undo && source.prompts.length > 0 ? 1 : 0;
+    const offers = source.offers.map((offer) => ({ offer }));
+    this.targets = [
+      ...offers.filter(({ offer }) => offer.whole),
+      ...source.prompts.map((prompt, index) => ({ prompt, index })),
+      ...offers.filter(({ offer }) => !offer.whole),
+    ];
+    this.cursor = Math.max(
+      0,
+      this.targets.findIndex((target) => "prompt" in target),
+    );
     if (source.noFiles === undefined) void this.measure();
   }
 
@@ -142,12 +165,7 @@ class RewindBox implements PanelContent {
     else if (!step.plan)
       say(`looking at the files${this.glyphs.ellipsis}`, "muted");
     else if (step.plan.back.length === 0)
-      say(
-        step.prompt
-          ? "no file changes of the agent's to take back"
-          : "no file can go back to before the last rewind",
-        "muted",
-      );
+      say("no file changes of the agent's to take back", "muted");
     if (groups.length > 0) {
       lines.push("");
       const room = Math.max(0, rows - lines.length);
@@ -171,7 +189,12 @@ class RewindBox implements PanelContent {
         ? [{ text: `1-${this.scopes(step).length} pick`, rank: 2 }]
         : []),
       ...(ready && this.scopes(step).length > 0
-        ? [{ text: `${enter} ${step.prompt ? "go back" : "undo"}`, rank: 4 }]
+        ? [
+            {
+              text: `${enter} ${step.prompt ? "go back" : "bring back"}`,
+              rank: 4,
+            },
+          ]
         : []),
       ...(this.truncated ? [{ text: "a all files", rank: 3 }] : []),
     ];
@@ -221,9 +244,10 @@ class RewindBox implements PanelContent {
     else if (digit >= 0 && digit < scopes.length) step.picked = digit;
     else if (data === "a" && this.truncated) step.all = true;
     else if (confirm && scope && this.ready(step)) {
-      const { prompt, plan } = step;
+      const { prompt, offer, plan } = step;
       this.choose({
         ...(prompt ? { prompt } : {}),
+        ...(offer ? { offer } : {}),
         scope,
         ...(plan ? { plan } : {}),
       });
@@ -236,24 +260,28 @@ class RewindBox implements PanelContent {
   closed(): void {}
 
   private open(index: number): void {
-    const prompt = this.targets[index];
-    const step: Step = {
+    const target = this.targets[index];
+    if (!target) return;
+    const step: Step & { name: "scope" } = {
       name: "scope",
-      ...(prompt ? { prompt } : {}),
+      ...("prompt" in target
+        ? { prompt: target.prompt }
+        : { offer: target.offer, plan: target.offer.plan }),
       picked: 0,
       all: false,
     };
     this.step = step;
     this.truncated = false;
     this.panel.scrollTo(0);
-    if (this.source.noFiles !== undefined) return;
-    if (prompt && !prompt.files) {
+    const { prompt } = step;
+    if (this.source.noFiles !== undefined || !prompt) return;
+    if (!prompt.files) {
       step.failure = "they were not saved for this prompt";
       return;
     }
-    const planning = prompt ? this.source.plan(prompt) : this.source.undo?.();
-    planning
-      ?.then(
+    this.source
+      .plan(prompt)
+      .then(
         (plan) => {
           step.plan = plan;
         },
@@ -300,12 +328,12 @@ class RewindBox implements PanelContent {
       this.cursor - rows + 1,
     );
     this.panel.scrollTo(this.top);
-    return this.targets.map((prompt, i) =>
+    return this.targets.map((target, i) =>
       this.item(
-        prompt
-          ? sanitize(prompt.text).trim() || "(empty)"
-          : "undo the last rewind of the files",
-        prompt ? this.sizeOf(i - (this.source.undo ? 1 : 0)) : "",
+        "prompt" in target
+          ? sanitize(target.prompt.text).trim() || "(empty)"
+          : labelOf(target.offer),
+        "prompt" in target ? this.sizeOf(target.index) : "",
         i === this.cursor,
         width,
       ),

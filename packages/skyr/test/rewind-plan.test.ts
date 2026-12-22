@@ -315,12 +315,18 @@ test("a rewind can be undone and done again, also what it deleted, but not over 
   expect(texts()).toEqual(["1", "1", "1", undefined]);
   put(s.repo, { later: "mine" });
   expect(await s.undo()).toEqual({
-    back: ["a", "made"],
-    kept: ["gone", "later"],
+    back: ["a", "gone", "later.rewound", "made"],
+    kept: [],
   });
-  expect(texts()).toEqual(["2a", "1", "mine", "2m"]);
+  expect(texts()).toEqual(["2a", undefined, "mine", "2m"]);
+  expect(s.read("later.rewound")).toBe("2l");
   // The undo was no work of yours, so the same prompt can still be gone back to
-  expect((await s.rewind()).back).toEqual(["a", "made"]);
+  expect((await s.rewind()).back).toEqual([
+    "a",
+    "gone",
+    "later.rewound",
+    "made",
+  ]);
 });
 
 test("the agent's copy of a file you edited stays when the original was then changed or removed", async () => {
@@ -350,13 +356,13 @@ test("a copy of what is still in the file you edited goes", async () => {
   expect(await s.rewind()).toEqual({ back: ["conf.bak"], kept: ["conf"] });
 });
 
-test("an undo that can't put a file back deletes none, as it may be the renamed one", async () => {
+test("an undo leaves what you put in a file's place, and brings the taken one back beside it", async () => {
   const s = await session({ a: "1" });
   await s.runs(() => renameSync(s.at("a"), s.at("b")));
   await s.rewind();
   put(s.repo, { b: "mine" });
-  expect(await s.undo()).toEqual({ back: [], kept: ["a", "b"] });
-  expect([s.read("a"), s.read("b")]).toEqual(["1", "mine"]);
+  expect(await s.undo()).toEqual({ back: ["a", "b.rewound"], kept: [] });
+  expect(["a", "b", "b.rewound"].map(s.read)).toEqual([undefined, "mine", "1"]);
 });
 
 test("the files of a nested repo survive also where `.gitignore` lets every folder back in", async () => {
@@ -473,4 +479,30 @@ test("removing a file someone else wrote to keeps only the new files that can ho
     back: ["feature"],
     kept: ["later"],
   });
+});
+
+test("a file the agent edited and then moved, split or removed goes back whole when you touched nothing", async () => {
+  const s = await session({
+    utils: "const one = 1;\nconst two = 2;\n",
+    test: "import { expect } from here;\n",
+  });
+  await s.edits({ utils: "const one = 1;\nconst three = 3;\n" });
+  await s.runs(() => renameSync(s.at("utils"), s.at("moved")));
+  await s.edits({ test: "import { expect, vi } from here;\n" });
+  await s.edits({ other: "import { expect, vi } from here;\nnew();\n" });
+  await s.runs(() => rmSync(s.at("test")));
+  expect(await s.rewind()).toEqual({
+    back: ["moved", "other", "test", "utils"],
+    kept: [],
+  });
+});
+
+test("a line of a file you deleted keeps one of the agent's new files, not all that have it", async () => {
+  const s = await session({ "old.test": "import { test } from here;\n" });
+  const text = (n: number) => `import { test } from here;\nnumber(${n});\n`;
+  await s.edits({ n1: text(1), n2: text(2), n3: text(3) });
+  rmSync(s.at("old.test"));
+  const { back, kept } = await s.rewind();
+  expect(back).toHaveLength(2);
+  expect(kept).toHaveLength(2);
 });

@@ -34,9 +34,6 @@ export interface KeptFile {
   why: string;
 }
 
-/** Why a file is not deleted: it may be the renamed one that did not come back. */
-export const NOT_FIRST = "another file could not go back first";
-
 /** A reason to leave this file alone and go on with the next. */
 class Keep extends Error {}
 
@@ -77,6 +74,19 @@ async function checkParents(root: string, path: string): Promise<void> {
     // Following a link here could write or delete outside the repo
     if (!stats.isDirectory())
       throw new Keep(`${relative(root, at)} is not a folder any more`);
+  }
+}
+
+/** `stateAt` for `path` in `root`; also "other" where it can't be reached or read. */
+export async function stateIn(
+  root: string,
+  path: string,
+): Promise<FileState | null | "other"> {
+  try {
+    await checkParents(root, path);
+    return await stateAt(join(root, path));
+  } catch {
+    return "other";
   }
 }
 
@@ -211,7 +221,7 @@ export async function restoreFiles(
   if (kept.length > 0)
     for (const { path } of [...deletes, ...puts.filter(blocked)]) {
       if (!kept.some((file) => file.path === path))
-        kept.push({ path, why: NOT_FIRST });
+        kept.push({ path, why: "another file could not go back first" });
     }
   else {
     for (const file of deletes) await take(file);

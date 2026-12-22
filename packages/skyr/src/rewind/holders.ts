@@ -81,16 +81,26 @@ export async function findHolders(
     for (const { path, yours } of losers)
       for (const trace of goneFrom(yours))
         lost.set(trace, [...(lost.get(trace) ?? []), path]);
-    for (const file of files.filter(goes)) {
-      const oid = oidOf(file.now);
+    /** The files whose lost contents it holds; what it held itself was the user's to replace. */
+    const heldIn = ({ path, now }: ChangedFile) => {
+      const oid = oidOf(now);
       const from =
         oid !== undefined && !texts.has(oid)
-          ? losers.map(({ path }) => path)
+          ? losers.map((file) => file.path)
           : tracesOf(oid).flatMap((trace) => lost.get(trace) ?? []);
-      // What it held itself was the user's to replace
-      const other = from.find((path) => path !== file.path);
+      return from.filter((other) => other !== path);
+    };
+    const holding = files
+      .filter(goes)
+      .map((file) => ({ file, most: heldIn(file).length }))
+      .filter(({ most }) => most > 0)
+      .sort((a, b) => b.most - a.most);
+    // One file is enough for each trace, so a shared import line doesn't keep them all
+    for (const { file } of holding) {
+      const [other] = heldIn(file);
       if (other === undefined) continue;
       holders.set(file.path, other);
+      for (const trace of tracesOf(oidOf(file.now))) lost.delete(trace);
       more = true;
     }
     if (more) continue;

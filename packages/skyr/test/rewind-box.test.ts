@@ -46,6 +46,7 @@ async function box(
       undefined,
     ],
     plan: async () => o.plans ?? PLAN,
+    offers: [],
     ...o,
   });
   return { ...(await host.opened), choice };
@@ -235,28 +236,29 @@ test("file names can't act on the terminal, at any width", async () => {
     expectInert(b.component.render(width), width);
 });
 
-test("the last rewind can be undone from the top row, which the cursor does not start on", async () => {
-  const b = await box({ undo: async () => PLAN });
+const offer = (whole: boolean, at = 0) => ({ at, whole, plan: PLAN });
+
+test("the last rewind is undone from the top row, older ones from below the prompts; the cursor starts on neither", async () => {
+  const older = offer(false, new Date(2026, 0, 1, 21, 40).getTime());
+  const b = await box({ offers: [offer(true), older] });
   await b.shows("5 files");
-  const [, ...rows] = b.lines(50);
-  expect(rows.slice(0, 2)).toEqual([
-    "   undo the last rewind of the files",
-    " › three                           5 files +44 -7",
-  ]);
-  b.press(UP, ENTER);
-  await b.shows("goes back");
+  const [, ...rows] = b.lines(60);
+  expect(rows[0]).toBe("   undo the last rewind of the files");
+  expect(rows[1]).toMatch(/^ › three +5 files \+44 -7$/);
+  expect(rows[4]).toBe("   bring back 3 files the rewind at 21:40 took");
+  b.press(DOWN, DOWN, DOWN, ENTER);
+  expect(b.text()).toContain("goes back");
   expect(b.text()).not.toMatch(/chat|go back/);
   b.press(ENTER);
-  expect(await b.choice).toEqual({ scope: "files", plan: PLAN });
+  expect(await b.choice).toEqual({ scope: "files", offer: older, plan: PLAN });
 });
 
-test("an undo with nothing left to put back can't be chosen", async () => {
-  const b = await box({
-    undo: async () => ({ back: [], kept: PLAN.kept }),
-  });
+test("a file that comes back under a new name says why", async () => {
+  const back = [file("a.rewound.js", { beside: "a.js", after: null })];
+  const plan = { back, kept: [] };
+  const b = await box({ offers: [{ at: 0, whole: true, plan }] });
   b.press(UP, ENTER);
-  await b.shows("no file can go back");
-  expect(b.text(90)).toContain("README.md");
-  b.press("1", ENTER, ESC, ESC);
-  expect(await b.choice).toBeUndefined();
+  expect(b.text(80)).toContain(
+    "a.rewound.js  was a.js, which is something else now",
+  );
 });

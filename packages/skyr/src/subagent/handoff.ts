@@ -6,6 +6,7 @@
  * and `diedRun` finds the ones a Pi that was killed could not write.
  */
 import {
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -164,6 +165,19 @@ export function removeQuietly(path: string): void {
     // A read-only session dir: the next start finds it again
   }
 }
+
+/** The name in a job dir that says its run was told as stopped while its child still ran. */
+const TOLD = "told";
+
+export function markTold(jobDir: string): void {
+  try {
+    writeFileSync(join(jobDir, TOLD), "");
+  } catch {
+    // The child's own runner may have removed the dir; unmarked, a stop is told twice at worst
+  }
+}
+
+export const wasTold = (jobDir: string) => existsSync(join(jobDir, TOLD));
 
 function readStopped(parentFile: string | undefined): unknown {
   const dir = childSessionDir(parentFile);

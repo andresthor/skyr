@@ -206,7 +206,7 @@ test("a quit before the message is out leaves everything for the next start, whi
 
 test("a stopped child that still beats is told as stopped, but not that nothing runs", async () => {
   const s = subagentsAlone();
-  s.leave({
+  const job = s.leave({
     "spec.json": { description: "digs" },
     "activity.json": {
       v: 1,
@@ -221,6 +221,41 @@ test("a stopped child that still beats is told as stopped, but not that nothing 
   expect(s.sent).toEqual([
     expect.stringMatching(/^This session was closed .*was stopped because/s),
   ]);
+
+  // Its stop is not told again, but an answer it still finished is
+  const result = (body: object) =>
+    writeFileSync(
+      join(job, "result.json"),
+      JSON.stringify({ v: 1, usage, description: "digs", ...body }),
+    );
+  result({ status: "done", text: "LATE-ANSWER" });
+  await s.begin();
+  s.send();
+  expect(s.sent[1]).toContain("LATE-ANSWER");
+  expect(existsSync(job)).toBe(false);
+});
+
+test("a run told as stopped while its child still ran is not told again once the child reports the stop", async () => {
+  const s = subagentsAlone();
+  const job = s.leave({
+    "spec.json": { description: "digs" },
+    "activity.json": {
+      v: 1,
+      id: "deadbeef01",
+      now: Date.now(),
+      pid: process.pid,
+    },
+  });
+  await s.begin();
+  s.send();
+  writeFileSync(
+    join(job, "result.json"),
+    JSON.stringify({ v: 1, status: "aborted", usage, description: "digs" }),
+  );
+  await s.begin();
+  s.send();
+  expect(s.sent).toHaveLength(1);
+  expect(existsSync(job)).toBe(false);
 });
 
 test("nothing is said to run only once both features have looked", async () => {

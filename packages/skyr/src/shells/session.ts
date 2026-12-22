@@ -47,9 +47,9 @@ const SURVIVOR_WAIT_MS = 1_000;
 export interface ShellSession {
   /**
    * Sweeps the job root, then arms the watcher. The sweep takes on this Pi's jobs handed over by
-   * a `/reload`, starts stopping the survivors of a Pi that is gone without waiting for them, and
+   * a `/reload`, stops the survivors of a Pi that is gone, waiting `SURVIVOR_WAIT_MS` at most, and
    * tells the ends of this session's jobs that were never told, in one `send` before it returns.
-   * A survivor that outlasts `SURVIVOR_WAIT_MS` is told later. A dir with no owner record is
+   * A survivor that outlasts the wait is told later. A dir with no owner record is
    * skipped. `running` says whether a job of this session may still run.
    */
   start(): Promise<{ running: boolean }>;

@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   readSnapshot,
   readStoredResult,
@@ -42,9 +42,16 @@ export function processRunner(
       return (async () => {
         if (platform() === "win32")
           throw new Error("no subprocess runner on this platform");
+        // A continued child's saved session sits in the dir its first run was given
+        const sessionDir =
+          spec.session === undefined
+            ? undefined
+            : "dir" in spec.session
+              ? spec.session.dir
+              : dirname(spec.session.resume);
         const jobDir =
-          spec.session !== undefined && "dir" in spec.session
-            ? join(spec.session.dir, "jobs", spec.id)
+          sessionDir !== undefined
+            ? join(sessionDir, "jobs", spec.id)
             : await mkdtemp(join(tmpdir(), "skyr-job-"));
         await mkdir(jobDir, { recursive: true });
         await writeJson(join(jobDir, "spec.json"), spec);

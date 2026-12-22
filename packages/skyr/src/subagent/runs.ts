@@ -14,6 +14,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { errnoOf } from "../errno.js";
+import type { Front, MovedBy } from "../front.js";
 import { loadPi } from "../pi.js";
 import type { StartNotice } from "../start-notice.js";
 import { clip, quoted, sanitize } from "../ui/text.js";
@@ -32,7 +33,13 @@ import {
   takeStopped,
   wasTold,
 } from "./handoff.js";
-import { answer, delivery, type LaneOutcome, noAnswer } from "./result.js";
+import {
+  answer,
+  delivery,
+  type LaneOutcome,
+  type Moved,
+  noAnswer,
+} from "./result.js";
 import { runnerFor, spawnCheck } from "./runner.js";
 import {
   createRunStore,
@@ -118,20 +125,31 @@ type CallContext = Pick<
 /** What `loadAgents` found at the latest session start. */
 type Agents = Pick<Awaited<ReturnType<typeof loadAgents>>, "agents" | "errors">;
 
+/** What a foreground call returns: every task's outcome, or what had ended when the user freed it. */
+interface CallResult {
+  /** Every task's run, in task order. */
+  runs: RunSnapshot[];
+  /** The tasks that ended, in task order. */
+  ended: LaneOutcome[];
+  /** The tasks still going, which deliver their answers later; absent when there are none. */
+  moved?: Moved;
+}
+
 interface Runs {
   /** Running children, for the bar, ACP and `/subagents`; read-only. */
   readonly store: Pick<RunStore, "running" | "subscribe">;
   /**
    * Foreground. Resolves every task, then claims each in task order, before the first await; any
    * bad task throws one model-facing error naming every bad task, having claimed nothing.
-   * `signal` (Esc) stops every child. Settles once every child has, in task order, and never
-   * rejects after the claim: a stop or a failure is that outcome's `error`.
+   * `signal` (Esc) stops every child. Settles once every child has, or once the user frees the
+   * call: the children still going then ignore `signal` and deliver as `start`'s do. Never rejects
+   * after the claim: a stop or a failure is that outcome's `error`.
    */
   run(
     tasks: readonly Static<typeof Task>[],
     signal: AbortSignal | undefined,
     ctx: CallContext,
-  ): Promise<LaneOutcome[]>;
+  ): Promise<CallResult>;
   /**
    * Background. Resolves and claims as `run` does, then returns each task's start snapshot. The
    * children ignore Esc, and each queues its own delivery for the idle parent; nothing after the
@@ -189,6 +207,15 @@ interface Call {
   worktreeWhy?: string;
   /** Present: this task continues a finished child; the record carries its calling facts. */
   continueOf?: ChildRecord;
+}
+
+/** A child that `launch` started. */
+interface Lane {
+  started: RunSnapshot;
+  /** Never rejects. */
+  settled: Promise<LaneOutcome>;
+  /** Marks the run as one its call no longer waits for; returns it as it now stands. */
+  move(by: MovedBy): RunSnapshot;
 }
 
 /** A writer's place in its directory's queue. */
@@ -440,6 +467,7 @@ export function createRuns(
   pi: Pick<ExtensionAPI, "getSettings" | "sendMessage">,
   agents: () => Agents,
   startNotice: StartNotice,
+  front: Front,
 ): Runs {
   const store = createRunStore();
   // One writer per directory: a key's chain resolves once every earlier writer has released.
@@ -797,10 +825,10 @@ export function createRuns(
 
   /**
    * One message for everything that finished, so a second send never lands in a steer queue.
-   * `triggerTurn` false only delivers it: the model reads it on its next prompt. `sent` runs once
-   * it is out, or at once when there is nothing to send.
+   * `wantsTurn` false, or a run the user stopped, only delivers it: the model reads it on its next
+   * prompt. `sent` runs once it is out, or at once when there is nothing to send.
    */
-  function flush(triggerTurn = true, sent = () => {}): void {
+  function flush(wantsTurn = true, sent = () => {}): void {
     if (pending.length === 0) {
       sent();
       return;
@@ -809,6 +837,7 @@ export function createRuns(
     const text = delivery(pending);
     const details = pending.map((o) => ({ ...o.run, usage: o.usage }));
     pending = [];
+    const triggerTurn = wantsTurn && !front.stopped();
     if (startNotice.add({ text, details, triggerTurn, sent })) return;
     pi.sendMessage(
       {
@@ -831,7 +860,7 @@ export function createRuns(
     ctx: CallContext,
     background: boolean,
     signal?: AbortSignal,
-  ): { started: RunSnapshot; settled: Promise<LaneOutcome> }[] {
+  ): Lane[] {
     const calls = resolveAll(tasks, ctx);
     // Read before the claims: nothing that can throw sits between them and the releases below.
     const parentFile = ctx.sessionManager.getSessionFile();
@@ -922,7 +951,11 @@ export function createRuns(
           if (slot?.behind) {
             await slot.wait(childSignal);
             if (childSignal.aborted) return stoppedWithoutResult();
-            const { behind: _, ...rest } = started;
+            const {
+              behind: _,
+              activity: __,
+              ...rest
+            } = store.get(id) ?? started;
             started = { ...rest, status: "running" };
             store.apply(id, { type: "start", snapshot: started });
           }
@@ -1024,6 +1057,12 @@ export function createRuns(
 
       return {
         started: snapshot,
+        move(by) {
+          store.apply(id, { type: "moved", by });
+          const { activity: _, ...now } = store.get(id) ?? started;
+          started = { ...now, background: true, movedBy: by };
+          return started;
+        },
         // A throw after the claim is this run's failure, not the call's: Pi keeps a tool's own
         // result after Esc, so a stopped run still hands back its details.
         settled: finish().catch((error: unknown) =>
@@ -1033,40 +1072,86 @@ export function createRuns(
     });
   }
 
+  /** Queues the outcome for the parent once the run ends, unless the session of `born` is over. */
+  function deliverLater(
+    { settled }: Lane,
+    ctx: CallContext,
+    born: number,
+  ): void {
+    void settled.then((outcome) => {
+      if (born !== generation) return;
+      if (endedWithoutAnswer(outcome.run))
+        for (const listener of failureListeners)
+          try {
+            listener(outcome.run);
+          } catch {
+            // A listener's throw must not cost the delivery
+          }
+      pending.push(outcome);
+      let idle: boolean;
+      try {
+        idle = ctx.isIdle();
+      } catch {
+        // The runner is stale because the host disposed or reloaded the session without
+        // events; the instance is gone, so there is nothing to deliver to.
+        return;
+      }
+      if (idle) flush();
+    });
+  }
+
   return {
     store,
-    async run(tasks, signal, ctx) {
-      return Promise.all(
-        launch(tasks, ctx, false, signal).map(({ settled }) => settled),
+    async run(calls, signal, ctx) {
+      const born = generation;
+      // Esc reaches the children through this one, so a freed call can let go of it
+      const esc = new AbortController();
+      const stop = () => esc.abort(signal?.reason);
+      if (signal?.aborted) stop();
+      const lanes = launch(calls, ctx, false, esc.signal);
+      signal?.addEventListener("abort", stop, { once: true });
+      const outcomes: (LaneOutcome | undefined)[] = lanes.map(() => undefined);
+      const all = Promise.all(
+        lanes.map(async ({ settled }, i) => {
+          const outcome = await settled;
+          outcomes[i] = outcome;
+          return outcome;
+        }),
       );
+      let release = () => {};
+      const freed = new Promise<MovedBy>((resolve) => {
+        release = front.hold(resolve);
+      });
+      const by = await Promise.race([all.then(() => undefined), freed]);
+      release();
+      signal?.removeEventListener("abort", stop);
+      if (by === undefined || esc.signal.aborted || outcomes.every(Boolean)) {
+        const ended = await all;
+        return { runs: ended.map(({ run }) => run), ended };
+      }
+      const tasks: Moved["tasks"] = [];
+      const runs = lanes.map((lane, i) => {
+        const outcome = outcomes[i];
+        if (outcome) return outcome.run;
+        deliverLater(lane, ctx, born);
+        const run = lane.move(by);
+        tasks.push({ run, n: i + 1 });
+        return run;
+      });
+      return {
+        runs,
+        ended: outcomes.flatMap((outcome) => outcome ?? []),
+        moved: { by, tasks },
+      };
     },
     start(tasks, ctx) {
       const born = generation;
-      return launch(tasks, ctx, true).map(({ started, settled }) => {
-        void settled.then((outcome) => {
-          if (born !== generation) return;
-          if (endedWithoutAnswer(outcome.run))
-            for (const listener of failureListeners)
-              try {
-                listener(outcome.run);
-              } catch {
-                // A listener's throw must not cost the delivery
-              }
-          pending.push(outcome);
-          let idle: boolean;
-          try {
-            idle = ctx.isIdle();
-          } catch {
-            // The runner is stale because the host disposed or reloaded the session without
-            // events; the instance is gone, so there is nothing to deliver to.
-            return;
-          }
-          if (idle) flush();
-        });
-        return started;
+      return launch(tasks, ctx, true).map((lane) => {
+        deliverLater(lane, ctx, born);
+        return lane.started;
       });
     },
-    flush,
+    flush: () => flush(),
     onFailed(listener) {
       failureListeners.add(listener);
       return () => void failureListeners.delete(listener);

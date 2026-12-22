@@ -8,6 +8,7 @@ import { registerAskUser } from "./ask-user/index.js";
 import { registerBtw } from "./btw/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
+import { createFront } from "./front.js";
 import { registerNestedAgents } from "./nested-agents.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
@@ -31,6 +32,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   reportSkyrFile(pi);
   const chrome = registerChrome(pi);
   const startNotice = createStartNotice(pi);
+  const front = createFront(pi);
   const transcript = registerTranscript(pi);
   const { steps } = transcript;
   registerWebFetch(pi, steps);
@@ -40,7 +42,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   if (!process.argv.some((a) => a === "--no-context-files" || a === "-nc"))
     registerNestedAgents(pi);
   registerVoice(pi, chrome.editor);
-  registerSubagent(pi, chrome.bar, steps, startNotice);
+  registerSubagent(pi, chrome.bar, steps, startNotice, front);
   registerAskUser(pi, steps);
   registerAdvisor(pi, steps);
   registerBtw(pi);
@@ -52,7 +54,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   // Read in the factory, so the shells' `session_start` registers `bash` before its first await.
   // A ps that does not answer leaves Pi unidentified, so the shells step aside
   const self = (await identify(process.pid).catch(() => undefined))?.token;
-  registerShells(pi, piModule, self, chrome.bar, steps, startNotice);
+  registerShells(pi, piModule, self, chrome.bar, steps, startNotice, front);
   startNotice.sendAfter();
   registerPeers(pi, self, steps);
 }

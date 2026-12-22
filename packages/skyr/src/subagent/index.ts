@@ -8,6 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { BarHandle } from "../chrome/bar.js";
 import { failureLine } from "../chrome/bar-view.js";
+import { type Front, MOVED_WHY } from "../front.js";
 import { isRecord } from "../guards.js";
 import { loadPi } from "../pi.js";
 import type { StartNotice } from "../start-notice.js";
@@ -29,7 +30,7 @@ import type { Steps } from "../ui/steps.js";
 import { sanitize } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
-import { answersOf, resultText, startedText } from "./result.js";
+import { answersOf, movedText, resultText, startedText } from "./result.js";
 import { createRuns, MESSAGE_TYPE, Task } from "./runs.js";
 import { isRun, labelOf, type RunSnapshot, taskOf } from "./store.js";
 import {
@@ -206,6 +207,10 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
   const [only] = lanes ?? [];
   if (!lanes || !only) return refusedRow(args, settled);
   const branchOf = (i: number) => (i === lanes.length - 1 ? "last" : "mid");
+  const movedBy = lanes.find((run) => run.movedBy)?.movedBy;
+  const why = movedBy
+    ? [{ text: MOVED_WHY[movedBy], kind: "explain" } as const]
+    : [];
   if (lanes.length > 1)
     return lanes.some((run) => run.background)
       ? {
@@ -216,9 +221,14 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
             subject: [plural(lanes.length, "lane")],
             subjectKind: "text",
             count: lanes.length,
-            facts: [{ text: "answers arrive here", kind: "explain" }],
+            facts: [...why, { text: "answers arrive here", kind: "explain" }],
           },
-          children: lanes.map((run, i) => startedRecord(run, branchOf(i))),
+          // A freed call can hold answers beside the runs that moved
+          children: lanes.map((run, i) =>
+            run.status === "running" || run.status === "queued"
+              ? startedRecord(run, branchOf(i))
+              : laneRecord(run, branchOf(i)),
+          ),
         }
       : {
           head: { ...headRecord(lanes), verb: "agent" },
@@ -230,7 +240,7 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
         ...startedRecord(only),
         verb: "agent",
         background: true,
-        facts: [{ text: "answer arrives here", kind: "explain" }],
+        facts: [...why, { text: "answer arrives here", kind: "explain" }],
       },
     };
   const record = laneRecord(only);
@@ -254,6 +264,7 @@ export function registerSubagent(
   bar: BarHandle,
   steps: Steps,
   startNotice: StartNotice,
+  front: Front,
 ): void {
   let loaded: Awaited<ReturnType<typeof loadAgents>> = {
     agents: new Map(),
@@ -261,7 +272,7 @@ export function registerSubagent(
     warnings: [],
   };
   let description = describe(loaded.agents);
-  const runs = createRuns(pi, () => loaded, startNotice);
+  const runs = createRuns(pi, () => loaded, startNotice, front);
   const { store } = runs;
   store.subscribe(() =>
     publishTasks(pi.events, TASK_SOURCE, store.running().map(taskOf)),
@@ -308,14 +319,19 @@ export function registerSubagent(
     prepareLoadout: () => ({ descriptions: { subagent: description } }),
     async execute(_toolCallId, { tasks, background }, signal, _onUpdate, ctx) {
       if (!background) {
-        const outcomes = await runs.run(tasks, signal, ctx);
+        const { runs: ran, ended, moved } = await runs.run(tasks, signal, ctx);
         // Every task's spend, failed and stopped ones too, so the session counts all of it.
-        const usages = outcomes.flatMap(({ usage }) => usage ?? []);
+        const usages = ended.flatMap(({ usage }) => usage ?? []);
         return {
-          content: [{ type: "text", text: resultText(outcomes) }],
-          details: outcomes.map(({ run }) => run),
+          content: [
+            {
+              type: "text",
+              text: moved ? movedText(ended, moved) : resultText(ended),
+            },
+          ],
+          details: ran,
           usage: usages.length > 0 ? usages.reduce(addUsage) : undefined,
-          isError: outcomes.every(({ run }) => run.error !== undefined),
+          isError: !moved && ended.every(({ run }) => run.error !== undefined),
         };
       }
       const started = runs.start(tasks, ctx);

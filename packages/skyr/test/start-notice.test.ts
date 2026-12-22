@@ -13,7 +13,7 @@ import { createStartNotice } from "../src/start-notice.js";
 import { leaveStopped } from "../src/subagent/handoff.js";
 import { createRuns } from "../src/subagent/runs.js";
 import { hold, lanes, scratchDir, taskOf, textOf } from "./session.js";
-import { type ShellRuntime, shellRuntime } from "./shells-runtime.js";
+import { NO_FRONT, type ShellRuntime, shellRuntime } from "./shells-runtime.js";
 import { messageHost } from "./ui.js";
 
 const NOTHING_RUNS = /^Nothing is running in the background now: /;
@@ -131,6 +131,7 @@ function subagentsAlone() {
     pi,
     () => ({ agents: new Map(), errors: [] }),
     notice,
+    NO_FRONT,
   );
   notice.sendAfter();
   const [first, last] = on.session_start!;

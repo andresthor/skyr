@@ -25,6 +25,7 @@ import {
 import { Type } from "typebox";
 import { onTestFinished } from "vitest";
 import type { BarHandle, BarSource, BarTab } from "../src/chrome/bar.js";
+import { createFront, type Front } from "../src/front.js";
 import { registerSkyr } from "../src/index.js";
 import { loadPi } from "../src/pi.js";
 import { type ShellsDeps, wireShells } from "../src/shells/index.js";
@@ -45,6 +46,12 @@ export const NO_BAR: BarHandle = {
 export const NO_NOTICE: StartNotice = {
   add: () => false,
   nothingRuns: () => {},
+};
+
+/** A user who never writes, moves or stops anything. */
+export const NO_FRONT: Front = {
+  hold: () => () => {},
+  stopped: () => false,
 };
 
 /** A bar that keeps the sources attached to it and the tabs it was opened on. */
@@ -95,6 +102,7 @@ export function shellsWith(
       bar,
       new Steps(() => false),
       NO_NOTICE,
+      createFront(pi),
       deps,
     );
   };

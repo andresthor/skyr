@@ -7,6 +7,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type AgentSession,
   CustomEditor,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
@@ -14,6 +15,7 @@ import {
   type Color,
   CURSOR_MARKER,
   indexedColor,
+  type KeyId,
   parseColor,
   renderFakeCursor,
   rgbColor,
@@ -419,4 +421,18 @@ export function registeredSkyr(): Captured {
   const { pi, captured } = fakePi();
   registerSkyr(pi);
   return captured;
+}
+
+/** Presses `key` as Pi does: the shortcut an extension registered, run with a context of `mode`. */
+export function press(
+  { session }: { session: AgentSession },
+  key: KeyId,
+  mode: "tui" | "rpc" | "print" = "tui",
+): void {
+  const runner = session.extensionRunner;
+  const shortcut = runner
+    .getShortcuts(keybindings().getEffectiveConfig())
+    .get(key);
+  if (!shortcut) throw new Error(`nothing is registered on ${key}`);
+  void shortcut.handler({ ...runner.createContext(), mode });
 }

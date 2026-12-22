@@ -419,6 +419,20 @@ test("a finished call of several tasks leads with their outcomes, then draws a r
     ['├ • "look"', "abcdef01"],
     ['└ • scout "look"', "abcdef01"],
   ]);
+  // A call the user freed: what it had, beside what moved
+  const [movedHead, ...movedLanes] = rows([
+    ended,
+    { ...started, movedBy: "typed" },
+  ]);
+  expect(cells(movedHead)).toEqual([
+    "• agent &",
+    "2 lanes",
+    "moved: you wrote · answers arrive here",
+  ]);
+  expect(movedLanes.map(cells)).toEqual([
+    ['├ ✓ "look"', "1 turn · 2 tools · 2k tok · 3.0s", "abcdef01"],
+    ['└ • "look"', "abcdef01"],
+  ]);
 });
 
 test("a lane's explaining reason survives its tokens and time as the pane narrows, and no lane draws a number", () => {

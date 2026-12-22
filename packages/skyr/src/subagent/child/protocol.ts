@@ -1,6 +1,6 @@
 /** The job-dir protocol both sides of the boundary speak: one definition, defined here only. */
 import { rename, writeFile } from "node:fs/promises";
-import type { Usage } from "./types.js";
+import type { Heard, Usage } from "./types.js";
 
 /** Bump this when the snapshot or result fields change; readers refuse other versions. */
 export const PROTOCOL = 1;
@@ -17,6 +17,8 @@ export interface Snapshot {
   /** The child's own clock, so a stalled verdict keys on heartbeat age, not event silence. */
   now: number;
   pid: number;
+  /** By message id, what became of each message the child was sent; absent before the first. */
+  inbox?: Record<string, Heard>;
 }
 
 /** `result.json`: one final verdict, with the labels a recovered delivery needs. */

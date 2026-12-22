@@ -76,6 +76,26 @@ delivered message shows one record per subagent, with the first lines of its ans
 why it gave none; expand it to read the rest. A background subagent's token usage is in the delivered message, not in the
 footer.
 
+### Writing to a running subagent
+
+When the plan changes for work already running, the model writes to it with `tell_subagents`
+(`to`: one or more ids, `message`), and you write with `/subagents tell <slot|id> <text>`. A
+subagent reads the message before its next model call; one that arrives as it is finishing starts
+one more turn, and that turn's answer is the run's. Neither waits for the reading, which can take as
+long as the subagent's current command. Each id gets one of:
+
+- **landed**: the subagent's session took the message.
+- **waiting**: a writer still queued behind another; it gets the message when it starts.
+- **unconfirmed**: nothing came back within 3 s, as while it is still starting. It may yet read it.
+- **finished**: it ended before taking the message. A task with `continue: <id>` can give it more
+  work, when its session was saved.
+
+The answer then has one note per message after its block: who wrote it, the text, and whether it was
+read before the run ended; a `/reload` or a quit that stops the run drops those notes. A message
+reported landed is read unless the run fails or is stopped. An id is matched as `/subagents stop`
+matches it; one that names no subagent of this session fails the call and sends nothing. Only
+subagents this session started can be reached, and they cannot write to each other.
+
 The model reads each answer inside a `<subagent-answer>` block, foreground or delivered, whose
 attributes carry the run's status, tokens and 8-char `id`; the subagent's own text can't open or
 close a block, and harness notes (a spill file, a worktree) follow it. A background start names
@@ -89,6 +109,7 @@ load (a jiti-backed TypeScript child, checked by a one shot smoke probe per sess
 call's model works from the agent dir's own `auth.json` + `models.json` — a model that only
 resolves in the parent's runtime (faux, registered providers, `--api-key` keys) stays in-process.
 Progress crosses back over a file protocol: a 500 ms heartbeat snapshot plus one final result.
+Messages go the other way on the child's stdin, one JSON line each.
 A stopped heart's bar row shows `stalled`; nothing kills a stalled child, the user decides
 via `/subagents stop`. A child process that is killed reports no token usage. A crashed host's
 finished answers are collected and delivered on the next session start; nothing keeps a stale

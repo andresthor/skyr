@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 import { processRunner } from "../src/subagent/child/proc-runner.js";
+import type { Deliver } from "../src/subagent/child/types.js";
 
 const fixture = (name: string) =>
   fileURLToPath(new URL(`fixtures/proc/${name}`, import.meta.url));
@@ -137,4 +138,30 @@ test("a child whose heartbeat stops is marked stalled, nothing kills it", async 
       (e) => (e as { stalled?: boolean; type: string }).stalled === true,
     ),
   ).toBe(true);
+}, 15_000);
+
+test("writing to a child that has closed its end or ended costs the message alone", async () => {
+  const dir = await jobDir();
+  const stop = new AbortController();
+  let deliver: Deliver = () => {};
+  const events: string[] = [];
+  const running = processRunner(fixture("deaf.js")).run(
+    specOf(dir),
+    stop.signal,
+    (event) => events.push(event.type),
+    (into) => {
+      deliver = into;
+    },
+  );
+  // The turn says the child has closed its end
+  await vi.waitFor(() => expect(events).toContain("turn"), { timeout: 5_000 });
+  // More than a pipe buffers, so the broken pipe is met whatever was still in flight
+  deliver({ id: "a", text: "x".repeat(1_000_000) });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  deliver({ id: "b", text: "again" });
+  stop.abort();
+
+  expect((await running).status).toBe("aborted");
+  expect(() => deliver({ id: "c", text: "after it ended" })).not.toThrow();
+  expect(events).not.toContain("heard");
 }, 15_000);

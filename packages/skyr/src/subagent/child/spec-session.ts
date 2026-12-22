@@ -13,12 +13,14 @@ import {
   startExtensions,
   stopExtensions,
 } from "./extensions.js";
+import { createInbox } from "./inbox.js";
 import { addUsage, zeroUsage } from "./protocol.js";
 import type {
   AssistantMessage,
   ChildEvent,
   ChildResult,
   ChildSpec,
+  Listen,
 } from "./types.js";
 
 /** Provider sources the parent carries; the child's own file-backed runtime then passes none. */
@@ -36,6 +38,8 @@ export interface ChildRun {
   registerTools: ExtensionFactory;
   signal: AbortSignal;
   onEvent: (event: ChildEvent) => void;
+  /** The way in for messages sent while the child runs. */
+  listen?: Listen;
 }
 
 const emptyUsage = () => zeroUsage();
@@ -136,7 +140,16 @@ export async function runChildSession(
       stop();
     }
   };
+  const inbox = createInbox(
+    session,
+    (id, state) => report({ type: "heard", id, state }),
+    () =>
+      !o.signal.aborted &&
+      reportError === undefined &&
+      extensionError === undefined,
+  );
   const unsubscribe = session.subscribe((event) => {
+    inbox.observe(event);
     // Until now there was no run for an earlier stop to abort
     if (
       event.type === "agent_start" &&
@@ -155,7 +168,16 @@ export async function runChildSession(
   });
   // Listener first: one added after the abort would never fire.
   o.signal.addEventListener("abort", stop, { once: true });
+  const lastAnswer = () =>
+    session.messages
+      .filter(
+        (message): message is AssistantMessage => message.role === "assistant",
+      )
+      .at(-1);
+  // A message the child took and could not be run; the run then failed
+  let lost: string | undefined;
   try {
+    o.listen?.((message) => inbox.receive(message));
     o.signal.throwIfAborted();
     if (named.length > 0) {
       bound = true;
@@ -174,11 +196,25 @@ export async function runChildSession(
         { cause: error },
       );
     }
-    const last = session.messages
-      .filter(
-        (message): message is AssistantMessage => message.role === "assistant",
-      )
-      .at(-1);
+    // What arrived too late for the run that ended gets a run of its own
+    for (;;) {
+      const ended = lastAnswer()?.stopReason;
+      if (ended === "error" || ended === "aborted") break;
+      const more = await inbox.next();
+      if (more === undefined) break;
+      try {
+        await session.prompt(more, { expandPromptTemplates: false });
+      } catch (error: unknown) {
+        lost = `a message sent to it could not be run: ${error instanceof Error ? error.message : String(error)}`;
+        break;
+      }
+      if (inbox.swallowed()) {
+        lost = "an extension kept a message sent to it from the model";
+        break;
+      }
+    }
+    inbox.close();
+    const last = lastAnswer();
     const result: ChildResult = {
       status: "done",
       text: session.getLastAssistantText(),
@@ -198,6 +234,8 @@ export async function runChildSession(
         status: "failed",
         error: `an extension every subagent must run with stopped working: ${extensionError}`,
       };
+    if (lost !== undefined && !o.signal.aborted)
+      return { ...result, status: "failed", error: lost };
     // Provider failures resolve `prompt()`; only the final assistant message says so. An
     // abort between tool calls can end the run without one, so the signal is checked first.
     const stopped = last?.stopReason;
@@ -212,6 +250,7 @@ export async function runChildSession(
       error: last?.errorMessage,
     };
   } finally {
+    inbox.close();
     o.signal.removeEventListener("abort", stop);
     unsubscribe();
     if (bound) await stopExtensions(session);

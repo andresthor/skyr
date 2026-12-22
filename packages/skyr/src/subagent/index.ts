@@ -27,10 +27,18 @@ import {
   toolRenderers,
 } from "../ui/row.js";
 import type { Steps } from "../ui/steps.js";
-import { sanitize } from "../ui/text.js";
+import { sanitize, sanitizeBlock } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
-import { answersOf, movedText, resultText, startedText } from "./result.js";
+import {
+  answersOf,
+  movedText,
+  resultText,
+  startedText,
+  type Told,
+  toldLines,
+  toldText,
+} from "./result.js";
 import { createRuns, MESSAGE_TYPE, Task } from "./runs.js";
 import { isRun, labelOf, type RunSnapshot, taskOf } from "./store.js";
 import {
@@ -41,6 +49,7 @@ import {
   laneRecord,
   listingLines,
   startedRecord,
+  tellRow,
 } from "./view.js";
 import { repoRoot } from "./worktree.js";
 
@@ -67,6 +76,25 @@ const Params = Type.Object(
           "For every task in this call: return at once; each answer arrives later in a message when its task finishes, and Esc does not stop them. For work you do not need before your next step.",
       }),
     ),
+  },
+  { additionalProperties: false },
+);
+
+const TELL_ABOUT =
+  "Send a message to subagents you started that are still at work, when the plan has changed for what they are doing. `to` takes their ids, as a background start or a moved call names them. A running subagent reads the message before its next model call; this returns as soon as each has it, without waiting for them to act on it.";
+
+const TellParams = Type.Object(
+  {
+    to: Type.Array(Type.String(), {
+      minItems: 1,
+      description:
+        "Ids (8 chars) of the subagents; all of them get the same message",
+    }),
+    message: Type.String({
+      minLength: 1,
+      description:
+        "What changed and what to do about it. The subagent knows its own task, nothing of this conversation.",
+    }),
   },
   { additionalProperties: false },
 );
@@ -350,6 +378,30 @@ export function registerSubagent(
     ...toolRenderers<Static<typeof Params>>(callRow, undefined, steps),
   });
 
+  pi.registerTool({
+    name: "tell_subagents",
+    label: "Tell subagents",
+    description: TELL_ABOUT,
+    promptSnippet: "Send a message to subagents that are still running",
+    parameters: TellParams,
+    async execute(_toolCallId, { to, message }) {
+      let told: Told[];
+      try {
+        told = await runs.tell(to, message, "model");
+      } catch (error: unknown) {
+        throw new Error(
+          `tell_subagents: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      return {
+        content: [{ type: "text", text: toldText(told) }],
+        details: told,
+      };
+    },
+    ...toolRenderers<Static<typeof TellParams>>(tellRow, undefined, steps),
+  });
+
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, options, theme) =>
     messageComponent(theme, message, options, PREVIEW_LINES, (text) => {
       const lanes = lanesOf(message.details);
@@ -361,9 +413,49 @@ export function registerSubagent(
 
   pi.registerCommand("subagents", {
     description:
-      "Open the bar on the running subagents; `/subagents stop <id|slot|all>` stops them",
+      "Open the bar on the running subagents; `/subagents stop <id|slot|all>` stops them, `/subagents tell <slot|id> <text>` writes to one",
     handler: async (args, ctx) => {
       const [verb, target] = args.trim().split(/\s+/);
+      if (verb === "tell") {
+        // Matched on the arguments as typed, so the message keeps its own spacing
+        const text = /^\s*tell\s+\S+\s+([\s\S]*\S)/.exec(args)?.[1];
+        if (text === undefined) {
+          ctx.ui.notify(
+            "subagent: /subagents tell <slot|id> <text>",
+            "warning",
+          );
+          return;
+        }
+        const slot = bar.slotTarget("agents", target ?? "");
+        if (slot && !("id" in slot)) {
+          ctx.ui.notify(
+            `subagent: ${slot.reason}; running: ${slot.running || "none"}`,
+            "warning",
+          );
+          return;
+        }
+        try {
+          const told = await runs.tell(
+            [slot?.id ?? target ?? ""],
+            text,
+            "user",
+          );
+          ctx.ui.notify(
+            sanitizeBlock(`subagent:\n${toldLines(told).join("\n")}`),
+            told.every(({ outcome }) => outcome === "landed")
+              ? "info"
+              : "warning",
+          );
+        } catch (error: unknown) {
+          ctx.ui.notify(
+            sanitize(
+              `subagent: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+            "warning",
+          );
+        }
+        return;
+      }
       if (verb === "stop") {
         const slot = bar.slotTarget("agents", target ?? "");
         if (slot && !("id" in slot)) {

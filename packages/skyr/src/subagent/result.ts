@@ -214,6 +214,51 @@ export const startedText = (runs: readonly RunSnapshot[]) =>
     `${arrival(runs.length)} Keep working and never poll; do not start the same work again.`,
   ].join("\n");
 
+/** What became of a message for one child, as `tell` found it. */
+export interface Told {
+  id: string;
+  label: string;
+  /**
+   * `landed`: the child's session took it; `waiting`: a queued writer, which gets it when it
+   * starts; `unconfirmed`: running, but nothing reported; `finished`: it ended before taking it.
+   */
+  outcome: "landed" | "waiting" | "unconfirmed" | "finished";
+  /** Its saved session can be given to `continue`. */
+  continuable: boolean;
+}
+
+const TOLD = {
+  landed: "landed; it reads it before its next model call",
+  waiting:
+    "waiting; it is queued behind another writer and gets the message when it starts",
+  unconfirmed:
+    "unconfirmed; it is running but has not said it took the message, so do not count on it",
+  finished: "finished; it ended before taking the message",
+} as const satisfies Record<Told["outcome"], string>;
+
+/** One line per child. */
+export const toldLines = (told: readonly Told[]) =>
+  told.map(({ id, label, outcome, continuable }) => {
+    const short = id.slice(0, 8);
+    const next =
+      outcome !== "finished"
+        ? ""
+        : continuable
+          ? `. A subagent task with continue: ${short} gives it more work`
+          : ". It cannot be continued";
+    return `- ${label} (id ${short}): ${TOLD[outcome]}${next}`;
+  });
+
+/** The result of `tell_subagents`. */
+export const toldText = (told: readonly Told[]) =>
+  [
+    "tell_subagents:",
+    ...toldLines(told),
+    ...(told.some(({ outcome }) => outcome !== "finished")
+      ? ["Each subagent's answer says whether it read the message."]
+      : []),
+  ].join("\n");
+
 /** The runs a freed call left going. */
 export interface Moved {
   by: MovedBy;
@@ -234,7 +279,7 @@ export function movedText(
         ? `subagent: the user wrote to you while this ran, so ${what}`
         : `subagent: the user asked for it, so ${what}`,
       ...tasks.map(({ run, n }) => taskLine(run, n)),
-      `${arrival(tasks.length)} Never poll, and do not start the same work again. ${by === "typed" ? "Answer the user's message now." : "Keep working on anything that does not depend on it; if nothing does, end your turn."}`,
+      `${arrival(tasks.length)} Never poll, and do not start the same work again. ${by === "typed" ? "If the user's message changes what one of these should do, pass it on with tell_subagents. Answer the user's message now." : "Keep working on anything that does not depend on it; if nothing does, end your turn."}`,
     ].join("\n"),
   ].join("\n\n");
 }

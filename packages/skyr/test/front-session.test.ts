@@ -248,6 +248,13 @@ test("a freed subagent call returns the answers it had and delivers the others l
   expect(text).toMatch(
     /subagent: the user wrote to you while this ran, so 1 task moved to the background, still going:\n- task 1: "run slow" \(id [0-9a-f]{8}\)\n.*Answer the user's message now\.$/,
   );
+  // Only the model can pass the message on to a subagent that still runs
+  expect(parent.session.messages.some((m) => m.role === "toolResult")).toBe(
+    true,
+  );
+  expect(JSON.stringify(parent.session.messages)).toContain(
+    "pass it on with tell_subagents",
+  );
   const runs = result.details as unknown[];
   expect(runs.every(isRun)).toBe(true);
   expect(runs).toEqual([

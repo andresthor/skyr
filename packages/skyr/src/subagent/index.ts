@@ -27,10 +27,19 @@ import {
   toolRenderers,
 } from "../ui/row.js";
 import type { Steps } from "../ui/steps.js";
-import { sanitize } from "../ui/text.js";
+import { sanitize, sanitizeBlock } from "../ui/text.js";
 import { type AgentDef, loadAgents, READ_FIELDS } from "./agents.js";
 import { addUsage } from "./child/protocol.js";
-import { answersOf, movedText, resultText, startedText } from "./result.js";
+import { runLook } from "./look.js";
+import {
+  answersOf,
+  movedText,
+  resultText,
+  startedText,
+  type Told,
+  toldLines,
+  toldText,
+} from "./result.js";
 import { createRuns, MESSAGE_TYPE, Task } from "./runs.js";
 import { isRun, labelOf, type RunSnapshot, taskOf } from "./store.js";
 import {
@@ -41,6 +50,7 @@ import {
   laneRecord,
   listingLines,
   startedRecord,
+  tellRow,
 } from "./view.js";
 import { repoRoot } from "./worktree.js";
 
@@ -71,6 +81,25 @@ const Params = Type.Object(
   { additionalProperties: false },
 );
 
+const TELL_ABOUT =
+  "Send a message to subagents you started that are still at work, when the plan has changed for what they are doing. `to` takes their ids, as a background start or a moved call names them. A running subagent reads the message before its next model call; this returns as soon as each has it, without waiting for them to act on it.";
+
+const TellParams = Type.Object(
+  {
+    to: Type.Array(Type.String(), {
+      minItems: 1,
+      description:
+        "Ids (8 chars) of the subagents. All of them get the same message: tell them different things in separate calls",
+    }),
+    message: Type.String({
+      minLength: 1,
+      description:
+        "What changed and what to do about it. The subagent knows its own task, nothing of this conversation.",
+    }),
+  },
+  { additionalProperties: false },
+);
+
 /** Sorted, so the description stays byte-identical and the prompt cache holds. */
 function describe(agents: Map<string, AgentDef>): string {
   const lines = [...agents.entries()]
@@ -94,16 +123,16 @@ function lanesOf(details: unknown): RunSnapshot[] | undefined {
 }
 
 /**
- * `tasks` that some models send as a JSON string, parsed; anything else, or a string that is not
- * JSON, as it is. Pi's validator then wraps a lone task object in an array.
+ * A list that some models send as a JSON string, parsed; anything else, or a string that is not
+ * JSON, as it is. Pi's validator then wraps a lone entry in an array.
  */
-function parseTasks(tasks: unknown): unknown {
-  if (typeof tasks !== "string") return tasks;
+function parseList(list: unknown): unknown {
+  if (typeof list !== "string") return list;
   try {
-    const parsed: unknown = JSON.parse(tasks);
+    const parsed: unknown = JSON.parse(list);
     return parsed;
   } catch {
-    return tasks;
+    return list;
   }
 }
 
@@ -116,7 +145,7 @@ function tasksOf(
   args: unknown,
 ): { agent?: string; description?: string; cwd?: string }[] {
   if (typeof args !== "object" || args === null) return [];
-  const raw = "tasks" in args ? parseTasks(args.tasks) : args;
+  const raw = "tasks" in args ? parseList(args.tasks) : args;
   const tasks: unknown[] = Array.isArray(raw) ? raw : [raw];
   return tasks.flatMap((task) => {
     if (typeof task !== "object" || task === null) return [];
@@ -289,6 +318,12 @@ export function registerSubagent(
         for (const off of offs) off();
       };
     },
+    look: (row) =>
+      runLook(row, {
+        live: () => store.get(row.id),
+        ended: () => runs.outcomeOf(row.id),
+        session: () => runs.sessionOf(row.id),
+      }),
   });
 
   pi.registerTool({
@@ -302,7 +337,7 @@ export function registerSubagent(
     prepareArguments: (args) => {
       if (!isRecord(args) || !("tasks" in args))
         return args as Static<typeof Params>;
-      const tasks = parseTasks(args.tasks);
+      const tasks = parseList(args.tasks);
       // Pi returns a throw here as the call's result; its own refusal echoes every argument and,
       // beside a role-shaped prompt, never says where the job goes.
       if (
@@ -350,6 +385,37 @@ export function registerSubagent(
     ...toolRenderers<Static<typeof Params>>(callRow, undefined, steps),
   });
 
+  pi.registerTool({
+    name: "tell_subagents",
+    label: "Tell subagents",
+    description: TELL_ABOUT,
+    promptSnippet: "Send a message to subagents that are still running",
+    parameters: TellParams,
+    prepareArguments: (args) => {
+      const to = isRecord(args) ? parseList(args.to) : undefined;
+      // A lone id can itself be JSON: `12e45678` is a number
+      return (
+        isRecord(args) && Array.isArray(to) ? { ...args, to } : args
+      ) as Static<typeof TellParams>;
+    },
+    async execute(_toolCallId, { to, message }, signal) {
+      let told: Told[];
+      try {
+        told = await runs.tell(to, message, "model", signal);
+      } catch (error: unknown) {
+        throw new Error(
+          `tell_subagents: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      return {
+        content: [{ type: "text", text: toldText(told) }],
+        details: told,
+      };
+    },
+    ...toolRenderers<Static<typeof TellParams>>(tellRow, undefined, steps),
+  });
+
   pi.registerMessageRenderer(MESSAGE_TYPE, (message, options, theme) =>
     messageComponent(theme, message, options, PREVIEW_LINES, (text) => {
       const lanes = lanesOf(message.details);
@@ -361,9 +427,53 @@ export function registerSubagent(
 
   pi.registerCommand("subagents", {
     description:
-      "Open the bar on the running subagents; `/subagents stop <id|slot|all>` stops them",
+      "Open the bar on the running subagents; `/subagents stop <id|slot|all>` stops them, `/subagents tell <slot|id> <text>` writes to one",
     handler: async (args, ctx) => {
       const [verb, target] = args.trim().split(/\s+/);
+      if (verb === "tell") {
+        // Matched on the arguments as typed, so the message keeps its own spacing
+        const text = /^\s*tell\s+\S+\s+([\s\S]*\S)/.exec(args)?.[1];
+        if (text === undefined) {
+          ctx.ui.notify(
+            "subagent: /subagents tell <slot|id> <text>",
+            "warning",
+          );
+          return;
+        }
+        const slot = bar.slotTarget("agents", target ?? "");
+        if (slot && !("id" in slot)) {
+          ctx.ui.notify(
+            `subagent: ${slot.reason}; running: ${slot.running || "none"}`,
+            "warning",
+          );
+          return;
+        }
+        const say = (notice: string, level: "info" | "warning") => {
+          try {
+            ctx.ui.notify(notice, level);
+          } catch {
+            // A reload or a session switch during the wait leaves no one to tell
+          }
+        };
+        // Not awaited: Pi takes no other prompt until the handler returns
+        void runs.tell([slot?.id ?? target ?? ""], text, "user").then(
+          (told) =>
+            say(
+              sanitizeBlock(`subagent:\n${toldLines(told).join("\n")}`),
+              told.every(({ outcome }) => outcome === "landed")
+                ? "info"
+                : "warning",
+            ),
+          (error: unknown) =>
+            say(
+              sanitize(
+                `subagent: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+              "warning",
+            ),
+        );
+        return;
+      }
       if (verb === "stop") {
         const slot = bar.slotTarget("agents", target ?? "");
         if (slot && !("id" in slot)) {

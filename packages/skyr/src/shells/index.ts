@@ -43,7 +43,7 @@ import {
   type ShellSnapshot,
   taskItems,
 } from "./store.js";
-import { barRow, listingLines, shellRow } from "./view.js";
+import { barRow, jobLook, listingLines, shellRow } from "./view.js";
 
 const POSIX_SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
@@ -379,6 +379,11 @@ export function wireShells(
             }
           changed();
         });
+      },
+      look: (row) => {
+        const job = () => own.jobs().find((j) => sanitize(j.id) === row.id);
+        const found = job();
+        return found && jobLook(found, job);
       },
     });
 

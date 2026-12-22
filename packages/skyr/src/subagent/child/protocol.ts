@@ -1,8 +1,9 @@
 /** The job-dir protocol both sides of the boundary speak: one definition, defined here only. */
 import { rename, writeFile } from "node:fs/promises";
-import type { Usage } from "./types.js";
+import { isRecord } from "../../guards.js";
+import type { ChildResult, Heard, Message, Usage } from "./types.js";
 
-/** Bump this when the snapshot or result fields change; readers refuse other versions. */
+/** Bump this only when the other side would misread a change: readers refuse other versions, and ignore a new optional field. */
 export const PROTOCOL = 1;
 
 /** `activity.json`: counters and the heartbeat clock; never a control channel. */
@@ -17,18 +18,44 @@ export interface Snapshot {
   /** The child's own clock, so a stalled verdict keys on heartbeat age, not event silence. */
   now: number;
   pid: number;
+  /** By message id, what became of each message the child was sent; absent before the first. */
+  inbox?: Record<string, Heard>;
 }
 
+/**
+ * Leads a message sent to a running child. No message can then be taken for a command, and the
+ * child is told that its last message must hold its whole answer. The box that shows a child's
+ * steps takes this text off by exact match, in saved sessions too.
+ */
+export const LEAD =
+  "A message for you, sent while you work (only your last message is returned, so finish with your whole answer):";
+
 /** `result.json`: one final verdict, with the labels a recovered delivery needs. */
-export interface StoredResult {
+export interface StoredResult extends ChildResult {
   v: number;
-  status: "done" | "failed" | "aborted";
-  text: string | undefined;
-  error: string | undefined;
-  usage: import("./types.js").Usage;
-  sessionFile: string | undefined;
+  /** Names a recovered answer even when the parent died before it arrived. */
   description: string;
   agent?: string;
+}
+
+/** One message for a running child, as the line its stdin gets. */
+export const messageLine = (message: Message) =>
+  `${JSON.stringify({ v: PROTOCOL, ...message })}\n`;
+
+/** The message of a stdin line; undefined for anything else. */
+export function readMessage(line: string): Message | undefined {
+  let said: unknown;
+  try {
+    said = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  return isRecord(said) &&
+    said.v === PROTOCOL &&
+    typeof said.id === "string" &&
+    typeof said.text === "string"
+    ? { id: said.id, text: said.text }
+    : undefined;
 }
 
 export const zeroUsage = (): import("./types.js").Usage => ({
@@ -80,6 +107,7 @@ export function readStoredResult(raw: unknown): StoredResult | undefined {
     return undefined;
   if (r.text !== undefined && typeof r.text !== "string") return undefined;
   if (r.error !== undefined && typeof r.error !== "string") return undefined;
+  if (r.late !== undefined && typeof r.late !== "string") return undefined;
   if (typeof r.description !== "string" || r.description === "")
     return undefined;
   if (typeof r.usage !== "object" || r.usage === null) return undefined;

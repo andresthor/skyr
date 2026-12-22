@@ -51,6 +51,16 @@ export interface Panel {
   close(): void;
   /** Puts body row `row` at the top, as far as the body's length allows at each draw; `body` may call it. */
   scrollTo(row: number): void;
+  /** A `follow` box is at its end, so it moves with the body; false once scrolled up. */
+  readonly following: boolean;
+}
+
+interface Frame {
+  /** A function is given the columns a title has, to choose what of it to drop. */
+  title: string | ((room: number) => string);
+  rule: Parameters<Theme["getThinkingBorderColor"]>[0];
+  /** Opens at the body's end and stays there as it grows, until scrolled up. */
+  follow?: boolean;
 }
 
 const MIN_ROWS = 3;
@@ -74,10 +84,7 @@ export const panelOpen = () => opened > 0;
  */
 export async function openPanel(
   ui: Pick<ExtensionContext["ui"], "custom">,
-  frame: {
-    title: string;
-    rule: Parameters<Theme["getThinkingBorderColor"]>[0];
-  },
+  frame: Frame,
   build: (panel: Panel) => PanelContent,
 ): Promise<void> {
   opened += 1;
@@ -90,10 +97,7 @@ export async function openPanel(
 
 async function show(
   ui: Pick<ExtensionContext["ui"], "custom">,
-  frame: {
-    title: string;
-    rule: Parameters<Theme["getThinkingBorderColor"]>[0];
-  },
+  frame: Frame,
   build: (panel: Panel) => PanelContent,
 ): Promise<void> {
   let failure: { cause: unknown } | undefined;
@@ -104,7 +108,11 @@ async function show(
   const shown = ui.custom<void>((tui, theme, keys, done) => {
     const paint: Paint = { theme, mode: tierOf(process.env) };
     const glyphs = glyphsOf(paint.mode);
-    const title = sanitize(frame.title);
+    const titleAt = (width: number) =>
+      sanitize(
+        typeof frame.title === "string" ? frame.title : frame.title(width - 4),
+      );
+    let stuck = frame.follow === true;
     let wanted = 0;
     let top = 0;
     let length = 0;
@@ -165,9 +173,13 @@ async function show(
         rows = Math.max(MIN_ROWS, Math.floor(tui.terminal.rows / 2));
         const body = content.body(width, rows);
         length = body.length;
-        top = Math.min(wanted, Math.max(0, length - rows));
+        const end = Math.max(0, length - rows);
+        // A body that now fits above the wanted row is at its end again
+        stuck ||= frame.follow === true && wanted >= end;
+        if (stuck) wanted = end;
+        top = Math.min(wanted, end);
         return [
-          framed(width, ink(title, "text", true)) ?? bareRule(width),
+          framed(width, ink(titleAt(width), "text", true)) ?? bareRule(width),
           ...body.slice(top, top + rows),
           bottomRule(width),
         ].map((line) => fitToWidth(line, width, glyphs.ellipsis));
@@ -179,6 +191,7 @@ async function show(
     const scroll = (by: number) => {
       wanted = Math.max(0, Math.min(top + by, length - rows));
       top = wanted;
+      stuck = frame.follow === true && wanted >= length - rows;
     };
 
     const component: Component & Focusable & { dispose(): void } = {
@@ -218,6 +231,9 @@ async function show(
       close: finish,
       scrollTo: (row) => {
         wanted = Math.max(0, row);
+      },
+      get following() {
+        return stuck;
       },
     });
     return component;

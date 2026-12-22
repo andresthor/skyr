@@ -33,12 +33,15 @@ import {
   takeStopped,
   wasTold,
 } from "./handoff.js";
+import { createMailbox, type Mailbox, type Sender } from "./mail.js";
 import {
   answer,
   delivery,
   type LaneOutcome,
+  lateNote,
   type Moved,
   noAnswer,
+  type Told,
 } from "./result.js";
 import { runnerFor, spawnCheck } from "./runner.js";
 import {
@@ -125,6 +128,9 @@ type CallContext = Pick<
 /** What `loadAgents` found at the latest session start. */
 type Agents = Pick<Awaited<ReturnType<typeof loadAgents>>, "agents" | "errors">;
 
+/** How long `tell` waits for the children to report that they took a message: most start within it. */
+const TELL_WAIT_MS = 10_000;
+
 /** What a foreground call returns: every task's outcome, or what had ended when the user freed it. */
 interface CallResult {
   /** Every task's run, in task order. */
@@ -137,7 +143,7 @@ interface CallResult {
 
 interface Runs {
   /** Running children, for the bar, ACP and `/subagents`; read-only. */
-  readonly store: Pick<RunStore, "running" | "subscribe">;
+  readonly store: Pick<RunStore, "get" | "running" | "subscribe">;
   /**
    * Foreground. Resolves every task, then claims each in task order, before the first await; any
    * bad task throws one model-facing error naming every bad task, having claimed nothing.
@@ -164,8 +170,23 @@ interface Runs {
    * failed or without an answer, not stopped. Returns the unsubscribe.
    */
   onFailed(listener: (run: RunSnapshot) => void): () => void;
+  /**
+   * Sends `text` to each target, an id or a unique prefix of one, and resolves within 10s to what
+   * became of it, one entry per child. Throws, having sent nothing, when a target names no child
+   * this session started, or more than one. An abort ends the wait, not the sending.
+   */
+  tell(
+    targets: readonly string[],
+    text: string,
+    from: Sender,
+    signal?: AbortSignal,
+  ): Promise<Told[]>;
   /** `/subagents stop <id|all>`: the notice. */
   stop(target: string): { text: string; level: "info" | "warning" };
+  /** Child `id`'s session: `file` once Pi has written it; undefined when this session saves none. */
+  sessionOf(id: string): { file: string | undefined } | undefined;
+  /** How child `id`'s latest run of this session ended; undefined while its first still goes. */
+  outcomeOf(id: string): RunSnapshot | undefined;
   /**
    * Session start, for Pi's `reason`: forget the last session, and tell in one message of every run
    * of this session file that ended untold: the ones its last session stopped, the answers and the
@@ -445,7 +466,11 @@ async function sweepJobs(
     );
     recovered.push({
       body,
-      notes: [...(spill ? [spill] : []), ...leftWorktree(base, entry.name)],
+      notes: [
+        ...(spill ? [spill] : []),
+        ...lateNote(stored, false),
+        ...leftWorktree(base, entry.name),
+      ],
       run: {
         id: entry.name,
         ...(stored.agent !== undefined ? { agent: stored.agent } : {}),
@@ -476,10 +501,14 @@ export function createRuns(
   const writers = new Map<string, Slot>();
   // Per-child abort, for `/subagents stop`; everything a UI reads stays in the store.
   const children = new Map<string, AbortController>();
+  // One per run not yet handed back
+  const mailboxes = new Map<string, Mailbox>();
   // Finished background answers waiting for the parent to be idle. Never Pi's steer or followUp
   // queues: Esc clears those.
   let pending: LaneOutcome[] = [];
   const failureListeners = new Set<(run: RunSnapshot) => void>();
+  // How each run of this session that was handed back ended
+  const endings = new Map<string, RunSnapshot>();
   // Children that can be continued, for `continue`: finished ones, and after a reload those it
   // carried over. Cleared with the store.
   const records = new Map<string, ChildRecord>();
@@ -745,8 +774,10 @@ export function createRuns(
     };
     const own = new AbortController();
     children.set(call.id, own);
+    const mail = createMailbox();
+    mailboxes.set(call.id, mail);
     store.apply(call.id, { type: "start", snapshot });
-    return { call, slot, own, snapshot };
+    return { call, slot, own, snapshot, mail };
   }
 
   /**
@@ -868,7 +899,7 @@ export function createRuns(
     // Every claim before the first await: Pi starts a batch's calls in order only up to that
     // point, so writers queue in call order, then task order.
     const claimed = calls.map((call) => claim(call, background));
-    return claimed.map(({ call, slot, own, snapshot }, i) => {
+    return claimed.map(({ call, slot, own, snapshot, mail }, i) => {
       const lane = { n: i + 1, of: claimed.length };
       let started = snapshot;
       const { label, key } = call;
@@ -1009,7 +1040,11 @@ export function createRuns(
                   : undefined,
             },
             childSignal,
-            (event) => store.apply(id, event),
+            (event) =>
+              event.type === "heard"
+                ? mail.heard(event.id, event.state)
+                : store.apply(id, event),
+            (deliver) => mail.open(deliver),
           );
           const { body, spill, error } = await answer(label, id, result, {
             stoppedBy: stoppedBy(),
@@ -1029,6 +1064,7 @@ export function createRuns(
             }),
             notes: [
               ...(spill ? [spill] : []),
+              ...lateNote(result, records.has(id)),
               ...(call.worktree
                 ? [
                     {
@@ -1066,9 +1102,26 @@ export function createRuns(
         },
         // A throw after the claim is this run's failure, not the call's: Pi keeps a tool's own
         // result after Esc, so a stopped run still hands back its details.
-        settled: finish().catch((error: unknown) =>
-          childSignal.aborted ? stoppedWithoutResult() : failed(error),
-        ),
+        settled: finish()
+          .catch((error: unknown) =>
+            childSignal.aborted ? stoppedWithoutResult() : failed(error),
+          )
+          .then((outcome) => {
+            if (mailboxes.get(id) === mail) {
+              mailboxes.delete(id);
+              endings.set(id, outcome.run);
+            }
+            const sent = mail.close();
+            return sent.length === 0
+              ? outcome
+              : {
+                  ...outcome,
+                  notes: [
+                    ...outcome.notes,
+                    ...sent.map((text) => ({ kind: "line" as const, text })),
+                  ],
+                };
+          }),
       };
     });
   }
@@ -1101,8 +1154,76 @@ export function createRuns(
     });
   }
 
+  /** The id `target` names: a running child before one that has finished. */
+  function childNamed(target: string): string {
+    for (const ids of [
+      [...mailboxes.keys()],
+      [...new Set([...records.keys(), ...endings.keys()])],
+    ]) {
+      const hits = ids.filter((id) => target !== "" && id.startsWith(target));
+      const [hit] = hits;
+      if (hits.length === 1 && hit) return hit;
+      if (hits.length > 1)
+        throw unknownChild("more than one id matches", target);
+    }
+    throw unknownChild("no subagent of this session matches", target);
+  }
+
+  function unknownChild(why: string, target: string): Error {
+    const running = store
+      .running()
+      .map((run) => `${run.id.slice(0, 8)} ${labelOf(run)}`);
+    return new Error(
+      `${why} ${quoted(target, 40)}; nothing was sent\nRunning: ${running.join(", ") || "none"}`,
+    );
+  }
+
   return {
     store,
+    async tell(targets, text, from, signal) {
+      const sent = [...new Set(targets.map(childNamed))].map((id) => {
+        const run = store.get(id);
+        const known = run ?? endings.get(id) ?? records.get(id);
+        return {
+          id,
+          label: known ? labelOf(known) : "",
+          mail: mailboxes.get(id)?.post(text, from),
+          queued: run?.status === "queued",
+        };
+      });
+      let stopWaiting = () => {};
+      const waited = new Promise<void>((resolve) => {
+        stopWaiting = resolve;
+      });
+      const timer = setTimeout(stopWaiting, TELL_WAIT_MS);
+      timer.unref();
+      signal?.addEventListener("abort", stopWaiting);
+      if (signal?.aborted) stopWaiting();
+      await Promise.race([
+        // A queued writer may stay queued for as long as the one ahead runs
+        Promise.all(
+          sent.flatMap(({ mail, queued }) =>
+            mail && !queued ? [mail.settled] : [],
+          ),
+        ),
+        waited,
+      ]);
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stopWaiting);
+      return sent.map(({ id, label, mail }) => ({
+        id,
+        label,
+        outcome:
+          mail?.state() !== undefined
+            ? "landed"
+            : !mail || !mailboxes.has(id)
+              ? "finished"
+              : store.get(id)?.status === "queued"
+                ? "waiting"
+                : "unconfirmed",
+        continuable: records.has(id),
+      }));
+    },
     async run(calls, signal, ctx, { canMove }) {
       const born = generation;
       // Esc reaches the children through this one, so a freed call can let go of it
@@ -1175,13 +1296,20 @@ export function createRuns(
       });
       return { text: `subagent: stopping ${named.join(", ")}`, level: "info" };
     },
+    sessionOf: (id) =>
+      sessionFile === undefined
+        ? undefined
+        : { file: savedSessionOf(sessionFile, id) },
+    outcomeOf: (id) => endings.get(id),
     async open(parentFile, reason) {
+      endings.clear();
       store.clear();
       sessionAbort = new AbortController();
       canSpawn = spawnCheck();
       generation += 1;
       pending = [];
       records.clear();
+      mailboxes.clear();
       runningContinues.clear();
       sessionFile = parentFile;
       const stopped = takeStopped(parentFile);

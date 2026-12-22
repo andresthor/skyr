@@ -36,12 +36,13 @@ function inProcessRunner(
   registerTools: ExtensionFactory,
 ): Runner {
   return {
-    async run(spec: ChildSpec, signal, onEvent) {
+    async run(spec: ChildSpec, signal, onEvent, listen) {
       return runChildSession(spec, {
         providers,
         registerTools,
         signal,
         onEvent,
+        ...(listen !== undefined ? { listen } : {}),
       });
     },
   };
@@ -155,7 +156,7 @@ export function runnerFor(
 ): Runner {
   const inProcess = inProcessRunner(providers, registerTools);
   return {
-    async run(spec, signal, onEvent) {
+    async run(spec, signal, onEvent, listen) {
       if (
         (await canSpawn()) &&
         (await canSpawnModelFor(providers, spec.model))
@@ -167,9 +168,10 @@ export function runnerFor(
           spec,
           signal,
           onEvent,
+          listen,
         );
       }
-      return inProcess.run(spec, signal, onEvent);
+      return inProcess.run(spec, signal, onEvent, listen);
     },
   };
 }

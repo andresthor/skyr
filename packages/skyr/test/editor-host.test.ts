@@ -246,6 +246,7 @@ test("the bar's keys sit under the extension: the extension's key hook sees ever
   const bar = {
     listing: vi.fn(() => true),
     move: vi.fn(() => true),
+    enter: vi.fn(() => true),
     close: vi.fn(),
   };
   const host = createEditorHost({
@@ -276,7 +277,12 @@ test("the bar's keys sit under the extension: the extension's key hook sees ever
 });
 
 test("the editor's idle check asks the ctx it was mounted with", async () => {
-  const bar = { listing: vi.fn(() => true), move: vi.fn(), close: vi.fn() };
+  const bar = {
+    listing: vi.fn(() => true),
+    move: vi.fn(),
+    enter: vi.fn(),
+    close: vi.fn(),
+  };
   const host = createEditorHost({
     working: fakeWorking(),
     bar,
@@ -299,6 +305,7 @@ test("a ctx gone stale reads as busy, so Esc goes to Pi's interrupt", async () =
   const bar = {
     listing: vi.fn(() => true),
     move: vi.fn(() => true),
+    enter: vi.fn(() => true),
     close: vi.fn(),
   };
   const host = createEditorHost({

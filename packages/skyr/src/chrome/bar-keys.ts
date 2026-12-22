@@ -1,8 +1,9 @@
 /**
  * The bar's keys in the editor: with the bar open and the draft empty, ↑ and ↓ move its
- * highlight; Esc closes it while Pi is idle. The class sits directly over Pi's `CustomEditor`, which would otherwise spend the
- * same keys on history, and under a feature's extension (voice), so a feature's key hook sees
- * every key first (voice's Esc cancels a dictation before it can close the bar).
+ * highlight and Enter opens the highlighted row; Esc closes the bar while Pi is idle. The class
+ * sits directly over Pi's `CustomEditor`, which would otherwise spend the same keys on history,
+ * and under a feature's extension (voice), so a feature's key hook sees every key first (voice's
+ * Esc cancels a dictation before it can close the bar).
  */
 import type {
   CustomEditor,
@@ -21,7 +22,7 @@ export interface BarKeysDeps {
   readonly idle: () => boolean;
 }
 
-/** `Base` with ↑↓ and, while Pi is idle, Esc acting on an open bar; every other key, and these when they are not the bar's, reach `Base`. */
+/** `Base` with ↑↓, Enter and, while Pi is idle, Esc acting on an open bar; every other key, and these when they are not the bar's, reach `Base`. */
 export function withBarKeys<B extends EditorClass>(
   Base: B,
   { bar, notify, idle }: BarKeysDeps,
@@ -53,6 +54,8 @@ export function withBarKeys<B extends EditorClass>(
           bar.close();
           return true;
         }
+        if (keys.matches(data, "tui.input.submit"))
+          return this.getText() === "" && bar.enter();
         let by: 1 | -1 | undefined;
         if (keys.matches(data, "tui.select.up")) by = -1;
         else if (keys.matches(data, "tui.select.down")) by = 1;

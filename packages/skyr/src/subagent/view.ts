@@ -12,8 +12,9 @@ import {
   plural,
 } from "../ui/format.js";
 import type { Fact, RecordSpec } from "../ui/record.js";
-import type { Row } from "../ui/row.js";
+import { failedRow, plainRow, type Row, type ToolView } from "../ui/row.js";
 import { sanitize, sanitizeBlock } from "../ui/text.js";
+import type { Told } from "./result.js";
 import {
   endedWithoutAnswer,
   labelOf,
@@ -218,5 +219,105 @@ export function deliveredRecord(
           },
         }
       : {}),
+  };
+}
+
+/** What a row says of a message for one child that did not simply land. */
+const TOLD_FACT = {
+  landed: undefined,
+  waiting: "waiting for its turn to write",
+  unconfirmed: "not confirmed",
+  finished: "had finished",
+} as const satisfies Record<Told["outcome"], string | undefined>;
+
+const TOLD_MARK = {
+  landed: "done",
+  waiting: "queued",
+  unconfirmed: "mixed",
+  finished: "failed",
+} as const satisfies Record<Told["outcome"], Mark>;
+
+/** `details` can be `{}` from a call that threw, or any shape a saved session holds. */
+function toldOf(details: unknown): Told[] | undefined {
+  const isTold = (entry: unknown): entry is Told =>
+    typeof entry === "object" &&
+    entry !== null &&
+    "id" in entry &&
+    typeof entry.id === "string" &&
+    "label" in entry &&
+    typeof entry.label === "string" &&
+    "outcome" in entry &&
+    typeof entry.outcome === "string" &&
+    Object.hasOwn(TOLD_MARK, entry.outcome);
+  return Array.isArray(details) && details.length > 0 && details.every(isTold)
+    ? details
+    : undefined;
+}
+
+/** The record of a `tell_subagents` call: who was told, what did not land, and the message. */
+export function tellRow({
+  args,
+  settled,
+}: ToolView<{ to: string[]; message: string }>): Row {
+  const head = { verb: "tell", subjectKind: "text" } as const;
+  const rail =
+    typeof args.message === "string" && args.message !== ""
+      ? {
+          rail: {
+            lines: sanitizeBlock(args.message).split("\n"),
+            collapsed: 1,
+            ink: "muted" as const,
+          },
+        }
+      : {};
+  const named = Array.isArray(args.to)
+    ? args.to.map((id) => sanitize(String(id))).join(" ")
+    : "";
+  if (!settled)
+    return {
+      head: { ...head, mark: "running", subject: [named], facts: [] },
+      ...rail,
+    };
+  const told = toldOf(settled.details);
+  if (!told)
+    return {
+      ...(settled.isError ? failedRow : plainRow)(
+        { ...head, subject: [named] },
+        settled,
+        "tell_subagents",
+      ),
+      ...rail,
+    };
+  const record = ({ id, label, outcome }: Told): RecordSpec => ({
+    mark: TOLD_MARK[outcome],
+    subject: [sanitize(label)],
+    subjectKind: "text",
+    facts: TOLD_FACT[outcome] ? [fact(TOLD_FACT[outcome], "explain")] : [],
+    handle: sanitize(id.slice(0, 8)),
+  });
+  const [only] = told;
+  // The call is over, even where a writer still waits
+  const marks = new Set(
+    told.map(({ outcome }) =>
+      outcome === "waiting" ? "done" : TOLD_MARK[outcome],
+    ),
+  );
+  const [first] = marks;
+  const mark = marks.size === 1 && first ? first : "mixed";
+  if (told.length === 1 && only)
+    return { head: { ...record(only), verb: "tell", mark }, ...rail };
+  return {
+    head: {
+      ...head,
+      mark,
+      subject: [plural(told.length, "lane")],
+      count: told.length,
+      facts: [],
+    },
+    children: told.map((entry, i) => ({
+      ...record(entry),
+      branch: i === told.length - 1 ? "last" : "mid",
+    })),
+    ...rail,
   };
 }

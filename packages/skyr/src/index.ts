@@ -17,6 +17,7 @@ import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
 import { registerRecap } from "./recap.js";
 import { registerRewind } from "./rewind/index.js";
+import { registerSaving } from "./rewind/saving.js";
 import { registerSessionNames } from "./session-names.js";
 import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
@@ -69,7 +70,8 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerShells(pi, piModule, self, work.bar, steps, startNotice, front);
   startNotice.sendAfter();
   registerPeers(pi, self, steps);
-  registerRewind(pi, piModule);
+  const saving = registerSaving(pi, piModule);
+  registerRewind(pi, piModule, saving);
 }
 
 export default async function skyr(pi: ExtensionAPI): Promise<void> {

@@ -28,9 +28,13 @@ import {
   parseColor,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import { registerSkyr } from "../src/index.js";
 import type { ThemeLike } from "../src/ui/palette.js";
+
+// A session's first subagent call starts a real child to probe, which on a fresh install first
+// compiles skyr
+vi.setConfig({ testTimeout: 20_000 });
 
 const tmp = (name: string) => mkdtempSync(join(tmpdir(), `skyr-test-${name}-`));
 

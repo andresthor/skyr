@@ -25,9 +25,6 @@ import {
 } from "./session.js";
 import { shellRuntime } from "./shells-runtime.js";
 
-// Each test opens two or three sessions, and each session starts a real child process to probe
-vi.setConfig({ testTimeout: 20_000 });
-
 /** A continue call: tool-call id = its task, so results are looked up by task. */
 const cont = (task: string, id: string) =>
   lanes(task, [

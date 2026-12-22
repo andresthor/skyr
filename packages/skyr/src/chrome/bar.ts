@@ -21,6 +21,9 @@ const WIDGET_KEY = "skyr.bar";
 
 export type BarTab = "agents" | "shells";
 
+const otherTab = (tab: BarTab): BarTab =>
+  tab === "agents" ? "shells" : "agents";
+
 /** A bar row's facts; every string already sanitized by its source. */
 export interface BarRow {
   readonly id: string;
@@ -92,7 +95,8 @@ export interface Bar extends BarHandle, BarKeys {
   /** Stops repainting and forgets what the user saw and chose; never calls Pi's UI, and is idempotent. */
   stop(): void;
   /**
-   * Opens the bar on the tab it was last on, or closes it. Synchronous, so two quick presses end
+   * Opens the bar on the tab it was last on, or on the other when only that one lists a row, or
+   * closes it. Synchronous, so two quick presses end
    * closed. Where the terminal has no room to list the tab, returns its rows as notice text for
    * the caller to show (the tab's unseen failures are forgotten, as in `open`).
    */
@@ -341,10 +345,15 @@ export function createBar(busy: () => boolean): Bar {
         close();
         return undefined;
       }
-      return show(tab) ? undefined : noticeFor(tab);
+      const other = otherTab(tab);
+      const on =
+        rowsListed(tab).length === 0 && rowsListed(other).length > 0
+          ? other
+          : tab;
+      return show(on) ? undefined : noticeFor(on);
     },
     nextTab() {
-      const next = tab === "agents" ? "shells" : "agents";
+      const next = otherTab(tab);
       return show(next) ? undefined : noticeFor(next);
     },
     start(target) {

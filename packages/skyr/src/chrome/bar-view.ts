@@ -34,7 +34,10 @@ export interface BarView {
   readonly focused: string | undefined;
   /** Where the open tab's window of rows started last: kept while the highlight stays inside it. */
   readonly top: number;
-  /** The main agent is working: the working line carries the clock, so the pulse draws none. */
+  /**
+   * The main agent is working: the working line carries the clock, so the pulse draws none, and a
+   * command may run in front, so no line says that nothing runs.
+   */
   readonly busy: boolean;
 }
 
@@ -50,6 +53,11 @@ export function tabRows(
 }
 
 const NOUN: Record<BarTab, string> = { agents: "agent", shells: "shell" };
+/** What an empty tab says while something runs that it does not list: a command in front, or the other tab's rows. */
+const NONE_HERE: Record<BarTab, string> = {
+  agents: "no subagents",
+  shells: "no background shells",
+};
 /** The states a group counts in words, in this order; a running row is what the count already says. */
 const STATE_WORDS: readonly Mark[] = [
   "queued",
@@ -244,7 +252,10 @@ function pulse(
   const idle = atRest(view, unseen);
   const groups = (states: boolean) =>
     idle
-      ? ink("nothing running", "muted")
+      ? ink(
+          view.busy ? "nothing in the background" : "nothing running",
+          "muted",
+        )
       : join(
           (["agents", "shells"] as const).flatMap((tab) => {
             const rows = view[tab];
@@ -513,6 +524,10 @@ function tabLines(
     ...(more && !hiddenBelow ? [more] : []),
     ...shown.map((r) => row(r, slotOf(r), r.id === view.focused)),
     ...(more && hiddenBelow ? [more] : []),
-    ...(entries.length === 0 ? [` ${ink("nothing running", "dim").out}`] : []),
+    ...(entries.length === 0
+      ? [
+          ` ${ink(view.busy || view.agents.length + view.shells.length > 0 ? NONE_HERE[view.tab] : "nothing running", "dim").out}`,
+        ]
+      : []),
   ];
 }

@@ -3,7 +3,7 @@
  * folder and its parents; a folder further down has its file sent the first time the agent reads
  * something under it, once per branch of the session.
  */
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type {
   ExtensionAPI,
@@ -40,8 +40,10 @@ async function contextFile(
 ): Promise<{ path: string; content: string } | undefined> {
   for (const name of NAMES) {
     const path = join(folder, name);
-    // Missing, a folder, or unreadable: try the next name, as Pi does
-    const content = await readFile(path, "utf8").catch(() => undefined);
+    // Missing, unreadable or not a regular file (a FIFO would never end): try the next name
+    const content = await stat(path)
+      .then((info) => (info.isFile() ? readFile(path, "utf8") : undefined))
+      .catch(() => undefined);
     if (content !== undefined) return { path, content };
   }
   return undefined;
@@ -70,8 +72,6 @@ function block(cwd: string, path: string, content: string): string {
 }
 
 export function registerNestedAgents(pi: ExtensionAPI): void {
-  if (process.argv.some((arg) => arg === "--no-context-files" || arg === "-nc"))
-    return;
   // What this turn's reads brought, by path
   const found = new Map<string, string>();
   // Sent and maybe not in the session yet: a typed message can be delivered first

@@ -54,7 +54,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerContext(pi);
   registerSessionNames(pi);
   registerRecap(pi);
-  registerForkPane(pi);
+  registerForkPane(pi, work);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

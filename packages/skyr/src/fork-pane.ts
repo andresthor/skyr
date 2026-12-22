@@ -5,6 +5,8 @@ import type {
   ExtensionAPI,
   ExtensionCommandContext,
 } from "@earendil-works/pi-coding-agent";
+import type { BackgroundWork } from "./notify.js";
+import { loadPi } from "./pi.js";
 import { oneLine } from "./ui/text.js";
 
 /**
@@ -46,14 +48,19 @@ const ALONE = [
 const ENV = [
   "PI_CODING_AGENT_DIR",
   "PI_CODING_AGENT_SESSION_DIR",
-  "PI_EXTRA_EXTENSIONS",
+  "PI_OFFLINE",
   "SKYR_CHILD_EXTENSIONS",
+  // What walls a session off from peers, and names the folders it must not reach
+  "CLAUDE_CONFIG_DIR",
+  "PRIVATE_CLAUDE_DIR",
+  "PRIVATE_STATE_DIR",
 ];
 
 function carried(argv: readonly string[]): string[] {
   const flags: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i] ?? "";
+    if (flag === "--") break;
     if (ALONE.includes(flag)) flags.push(flag);
     const path = WITH_PATH.includes(flag);
     if (!path && !WITH_VALUE.includes(flag)) continue;
@@ -63,6 +70,14 @@ function carried(argv: readonly string[]): string[] {
     flags.push(flag, path && existsSync(value) ? resolve(value) : value);
   }
   return flags;
+}
+
+/** Extensions' own flags, which may limit what they do: `--plan`, `--ssh host`. */
+async function extensionFlags(argv: string[]): Promise<string[]> {
+  const { parseArgs } = await loadPi();
+  return [...parseArgs(argv).unknownFlags].flatMap(([name, value]) =>
+    value === true ? [`--${name}`] : [`--${name}`, String(value)],
+  );
 }
 
 /** This `pi`, by the files it runs from; a Bun build's script exists only inside its executable. */
@@ -102,6 +117,7 @@ async function fork(
     "--",
     ...thisPi(),
     ...carried(process.argv.slice(2)),
+    ...(await extensionFlags(process.argv.slice(2))),
     "--fork",
     file,
   ]);
@@ -110,12 +126,21 @@ async function fork(
   return `/fork-pane: rex could not split (${why}); /fork forks here`;
 }
 
-export function registerForkPane(pi: ExtensionAPI): void {
+export function registerForkPane(
+  pi: ExtensionAPI,
+  work: Pick<BackgroundWork, "running">,
+): void {
   pi.registerCommand("fork-pane", {
     description: "Fork this session into a Rex pane beside it",
     handler: async (_args, ctx) => {
       const problem = await fork(pi, ctx);
       if (problem !== undefined) ctx.ui.notify(problem, "warning");
+      // The copied history says they will report; only this session hears
+      else if (work.running())
+        ctx.ui.notify(
+          "/fork-pane: background jobs stay here; the fork is not told when they end",
+          "info",
+        );
     },
   });
 }

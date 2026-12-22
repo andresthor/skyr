@@ -60,7 +60,7 @@ test("a mark older than 5 s counts for nothing", () => {
   expect(vaka.take("new")).toBe(false);
 });
 
-test("every runtime Pi builds, after /new, a reload and /resume, follows vaka once, and none it retired does", async () => {
+test("every runtime Pi builds, after /new, a reload and /resume, follows vaka as the first did, and none it retired does", async () => {
   const real = createEventBus();
   let live = 0;
   const eventBus = {
@@ -79,13 +79,14 @@ test("every runtime Pi builds, after /new, a reload and /resume, follows vaka on
   };
   const rt = await shellRuntime({ eventBus });
   const first = rt.session.sessionFile as string;
-  expect(live).toBe(1);
+  // Once for the peers' limits, once to free the session
+  expect(live).toBe(2);
   await rt.newSession();
-  expect(live).toBe(1);
+  expect(live).toBe(2);
   await rt.session.reload();
-  expect(live).toBe(1);
+  expect(live).toBe(2);
   await rt.resume(first);
-  expect(live).toBe(1);
+  expect(live).toBe(2);
   await rt.quit();
   expect(live).toBe(0);
 });

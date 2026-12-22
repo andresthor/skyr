@@ -1,5 +1,6 @@
 /** The ledger row of Pi's `bash`, and of the job skyr's `bash` moves to the background. */
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { isMovedBy } from "../../front.js";
 import { isShellSnapshot, titleOf } from "../../shells/store.js";
 import { shellRow } from "../../shells/view.js";
 import { glyphsOf, tierOf } from "../../ui/caps.js";
@@ -106,7 +107,11 @@ export function bashView({
   const details = detailsOf(settled.details, BASH_DETAILS);
   if (!details) return undefined;
   if (isShellSnapshot(details.job))
-    return shellRow(details.job, { verb: "bash", expanded, moved: true });
+    return shellRow(details.job, {
+      verb: "bash",
+      expanded,
+      moved: isMovedBy(details.movedBy) ? details.movedBy : "limit",
+    });
   const text = textOf(settled.content);
   const cut = limited(details);
   const fullOutput = strOf(details.fullOutputPath);

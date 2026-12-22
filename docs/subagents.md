@@ -42,7 +42,10 @@ in-tree and its answer says so.
 
 With `background: true` on the call, it returns at once and each task's answer arrives later as a
 message that starts a new turn, once the parent is idle; answers that end while the parent is busy
-arrive together. Esc does not stop a background subagent; `/subagents` opens the bar on the live
+arrive together. After you stop the parent with Esc, an answer is shown but starts no turn; the
+model reads it with your next prompt. A foreground call moves to the background when you write a
+message or press `alt+w` ([details](background-shells.md#freeing)): Esc stops its subagents before
+that, not after. Esc does not stop a background subagent; `/subagents` opens the bar on the live
 ones and `/subagents stop <id|slot|all>` stops them, one task at a time or all (a slot is the number
 the bar shows, and a stop names what it stopped). A `/reload` stops background
 subagents; the reloaded session receives one message naming each, so the model knows their answers

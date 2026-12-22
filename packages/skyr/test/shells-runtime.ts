@@ -25,6 +25,7 @@ import {
 import { Type } from "typebox";
 import { onTestFinished } from "vitest";
 import type { BarHandle, BarSource, BarTab } from "../src/chrome/bar.js";
+import { createFront, type Front } from "../src/front.js";
 import { registerSkyr } from "../src/index.js";
 import { loadPi } from "../src/pi.js";
 import { type ShellsDeps, wireShells } from "../src/shells/index.js";
@@ -45,6 +46,12 @@ export const NO_BAR: BarHandle = {
 export const NO_NOTICE: StartNotice = {
   add: () => false,
   nothingRuns: () => {},
+};
+
+/** A user who never writes, moves or stops anything. */
+export const NO_FRONT: Front = {
+  hold: () => () => {},
+  stopped: () => false,
 };
 
 /** A bar that keeps the sources attached to it and the tabs it was opened on. */
@@ -95,6 +102,7 @@ export function shellsWith(
       bar,
       new Steps(() => false),
       NO_NOTICE,
+      createFront(pi),
       deps,
     );
   };
@@ -293,18 +301,19 @@ export function skyrServesBash(session: AgentSession): boolean {
   );
 }
 
-/** A tool that runs `bash` with `args` as a nested call, as a codemode script does; its text is `show(outcome)`. */
+/** A tool that runs `tool` with `args` as a nested call, as a codemode script does; its text is `show(outcome)`. */
 export function nestTool(
   args: Record<string, unknown>,
   show: (outcome: unknown) => unknown = (outcome) => outcome,
+  tool = "bash",
 ): ToolDefinition {
   return defineTool({
     name: "nest",
     label: "nest",
-    description: "Runs bash as a nested call.",
+    description: "Runs another tool as a nested call.",
     parameters: Type.Object({}),
     async execute(_id, _params, _signal, _onUpdate, ctx) {
-      const outcome = await ctx.executeTool("bash", args);
+      const outcome = await ctx.executeTool(tool, args);
       return {
         content: [{ type: "text", text: JSON.stringify(show(outcome)) }],
         details: undefined,

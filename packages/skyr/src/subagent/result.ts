@@ -3,6 +3,7 @@
  * tool result or a delivered message, with the harness's notes after it; and the result of a
  * background start.
  */
+import type { MovedBy } from "../front.js";
 import { loadPi } from "../pi.js";
 import { spill } from "../tools/spill.js";
 import { plural } from "../ui/format.js";
@@ -198,17 +199,42 @@ export const delivery = (outcomes: readonly LaneOutcome[]) =>
     "\n\n",
   );
 
-export function startedText(runs: readonly RunSnapshot[]): string {
-  const lines = runs.map(
-    (run, i) => `- task ${i + 1}: ${labelOf(run)} (id ${run.id.slice(0, 8)})`,
-  );
-  const arrives =
-    runs.length === 1
-      ? "Its answer arrives as a message when the task finishes."
-      : "Each answer arrives in a message when its task finishes.";
-  return [
+const taskLine = (run: RunSnapshot, n: number) =>
+  `- task ${n}: ${labelOf(run)} (id ${run.id.slice(0, 8)})`;
+
+const arrival = (count: number) =>
+  count === 1
+    ? "Its answer arrives as a message when the task finishes."
+    : "Each answer arrives in a message when its task finishes.";
+
+export const startedText = (runs: readonly RunSnapshot[]) =>
+  [
     `subagent: started ${plural(runs.length, "task")} in the background:`,
-    ...lines,
-    `${arrives} Keep working and never poll; do not start the same work again.`,
+    ...runs.map((run, i) => taskLine(run, i + 1)),
+    `${arrival(runs.length)} Keep working and never poll; do not start the same work again.`,
   ].join("\n");
+
+/** The runs a freed call left going. */
+export interface Moved {
+  by: MovedBy;
+  /** In task order; `n` is the task's place in its call, from 1. */
+  tasks: { run: RunSnapshot; n: number }[];
+}
+
+/** A foreground call's result when the user freed it: the answers it already had, then what moved. */
+export function movedText(
+  ended: readonly LaneOutcome[],
+  { by, tasks }: Moved,
+): string {
+  const what = `${plural(tasks.length, "task")} moved to the background, still going:`;
+  return [
+    ...(ended.length > 0 ? [resultText(ended)] : []),
+    [
+      by === "typed"
+        ? `subagent: the user wrote to you while this ran, so ${what}`
+        : `subagent: the user asked for it, so ${what}`,
+      ...tasks.map(({ run, n }) => taskLine(run, n)),
+      `${arrival(tasks.length)} Never poll, and do not start the same work again. ${by === "typed" ? "Answer the user's message now." : "Keep working on anything that does not depend on it; if nothing does, end your turn."}`,
+    ].join("\n"),
+  ].join("\n\n");
 }

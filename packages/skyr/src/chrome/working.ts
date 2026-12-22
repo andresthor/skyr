@@ -3,6 +3,7 @@
  * now. The working line reads it on every frame; nothing here draws.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { panelOpen } from "../ui/panel.js";
 
 interface WorkingState {
   /**
@@ -86,7 +87,9 @@ export function trackWorking(pi: Pick<ExtensionAPI, "on">): Working {
       working.toolStart(event.toolCallId, event.toolName);
   });
   pi.on("tool_execution_end", (event) => working.toolEnd(event.toolCallId));
-  pi.on("ui_prompt_start", () => working.waiting(true));
+  pi.on("ui_prompt_start", () => {
+    if (!panelOpen()) working.waiting(true);
+  });
   pi.on("ui_prompt_end", () => working.waiting(false));
   return working;
 }

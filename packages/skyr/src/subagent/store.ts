@@ -2,6 +2,7 @@
  * The running subagents, as plain snapshots every live UI surface reads from, and the words that
  * name a run and its progress.
  */
+import type { MovedBy } from "../front.js";
 import type { TaskItem } from "../tengi.js";
 import { plural } from "../ui/format.js";
 import { clip } from "../ui/text.js";
@@ -36,8 +37,10 @@ export interface RunSnapshot {
   activity?: "working" | "unknown";
   /** Label of the writer directly ahead; present only while queued. */
   behind?: string;
-  /** The call returned at once; the answer is delivered as a message. */
+  /** The call returned before the run ended; the answer is delivered as a message. */
   background?: true;
+  /** What moved a run its call was waiting for to the background; absent when it began there. */
+  movedBy?: MovedBy;
   /** The child writes in its own fresh git worktree, not the parent's tree. */
   worktree?: WorktreePlan;
   /** Delivered from a recovered job dir after a restarted session; not a live child. */
@@ -72,6 +75,7 @@ export function isRun(details: unknown): details is RunSnapshot {
 
 type RunEvent =
   | { type: "start"; snapshot: RunSnapshot }
+  | { type: "moved"; by: MovedBy }
   | { type: "end" }
   | ChildEvent;
 
@@ -116,6 +120,8 @@ export function createRunStore(): RunStore {
       const run = runs.get(id);
       if (!run) return;
       if (event.type === "end") runs.delete(id);
+      else if (event.type === "moved")
+        runs.set(id, { ...run, background: true, movedBy: event.by });
       else if (event.type === "tool")
         runs.set(id, {
           ...run,

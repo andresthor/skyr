@@ -5,6 +5,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerAdvisor } from "./advisor/index.js";
 import { registerAskUser } from "./ask-user/index.js";
+import { registerBtw } from "./btw/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
 import { registerPeers } from "./peers/index.js";
@@ -34,6 +35,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerSubagent(pi, chrome.bar, steps);
   registerAskUser(pi, steps);
   registerAdvisor(pi, steps);
+  registerBtw(pi);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

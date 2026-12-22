@@ -54,6 +54,21 @@ async function delivered(parent: Parent) {
   return parentTurns(parent)[2]!.messages.at(-1)!;
 }
 
+/** The `n`th delivered message, from 1, once it is in the session; after Esc none starts a turn. */
+const shown = (parent: Parent, n = 1) =>
+  vi.waitFor(
+    () => {
+      const texts = parent.session.messages.flatMap((m) =>
+        m.role === "custom" && m.customType === "skyr.subagent"
+          ? [textOf(m as never)]
+          : [],
+      );
+      expect(texts).toHaveLength(n);
+      return texts.at(-1)!;
+    },
+    { timeout: 15_000 },
+  );
+
 /** The one delivered run in the parent's session record, once its answer has landed. */
 async function deliveredRun(parent: Parent) {
   await delivered(parent);
@@ -116,7 +131,7 @@ test("a background call returns before the child answers, and the answer arrives
   expect(await listing(parent)).toEqual([]);
 });
 
-test("an answer that finishes while the parent is streaming is delivered when the parent settles, including after Esc", async () => {
+test("an answer that finishes while the parent is streaming is delivered when the parent settles; after Esc it starts no turn", async () => {
   const parentHold = hold();
   const parent = await parentSession({
     respond: bgRouter(
@@ -136,8 +151,13 @@ test("an answer that finishes while the parent is streaming is delivered when th
 
   await parent.session.abort();
   await run;
-  const message = await delivered(parent);
-  expect(textOf(message)).toContain("BG-DONE");
+  await parent.session.waitForIdle();
+  expect(textOf(parent.session.messages.at(-1) as never)).toContain("BG-DONE");
+  expect(parentTurns(parent)).toHaveLength(2);
+  await parent.session.prompt("go on");
+  expect(parentTurns(parent)[2]!.messages.map(textOf).join("\n")).toContain(
+    "BG-DONE",
+  );
 });
 
 test("a background answer with a hostile description is still delivered", async () => {
@@ -215,14 +235,14 @@ test("Esc does not stop a background child, and /subagents stop <id> does", asyn
 
   await parent.session.prompt(`/subagents stop ${id}`);
   expect(childAborted).toBe(true);
-  const message = await delivered(parent);
-  expect(textOf(message)).toMatch(
+  expect(await shown(parent)).toMatch(
     /^Background subagent answers\. .*\n\n<subagent-answer task="1 of 1" description="run bg" status="stopped" .*>\nsubagent: "run bg" was stopped by the user before it answered\n<\/subagent-answer>$/,
   );
   expect(parent.notices.at(-1)).toMatch(
     /^subagent: stopping "run bg" \(id [0-9a-f]{8}\)$/,
   );
   expect(await listing(parent)).toEqual([]);
+  expect(parentTurns(parent)).toHaveLength(2);
 });
 
 test("session_shutdown aborts background children and empties the listing, and their answers are not delivered to the next session", async () => {
@@ -397,9 +417,9 @@ test("Esc leaves every lane of a background call running; `/subagents stop <lane
   expect(a).toBeDefined();
 
   await parent.session.prompt(`/subagents stop ${a}`);
-  const message = await delivered(parent);
+  const message = await shown(parent);
   expect([...aborted]).toEqual(["a"]);
-  expect(textOf(message)).toMatch(
+  expect(message).toMatch(
     new RegExp(
       `\\n<subagent-answer task="1 of 2" description="run a" status="stopped" [^\\n]* id="${a}">\\nsubagent: "run a" was stopped by the user before it answered\\n</subagent-answer>$`,
     ),
@@ -407,11 +427,10 @@ test("Esc leaves every lane of a background call running; `/subagents stop <lane
   expect(await listing(parent)).toEqual([expect.stringContaining(`· ${b}`)]);
 
   holds.get("b")!.release();
-  await vi.waitFor(() => expect(parentTurns(parent)).toHaveLength(4));
-  await parent.session.waitForIdle();
-  expect(textOf(parentTurns(parent)[3]!.messages.at(-1)!)).toMatch(
+  expect(await shown(parent, 2)).toMatch(
     /\n<subagent-answer task="2 of 2" description="run b" status="done" [^\n]*>\nreleased\n<\/subagent-answer>$/,
   );
+  expect(parentTurns(parent)).toHaveLength(2);
 });
 
 test("lanes of a background call that end while the parent is busy arrive as one message when it settles", async () => {

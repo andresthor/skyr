@@ -111,7 +111,7 @@ async function expectParity(
 
 // What skyr adds to the description of Pi's bash
 const SUFFIX =
-  "A call still running after 120 s keeps running as a background job, and you are told when it ends; for anything you expect to run long, set `background: true`.";
+  "A call still running after 120 s, or when the user writes to you meanwhile, keeps running as a background job, and you are told when it ends; for anything you expect to run long, set `background: true`.";
 
 const propertiesOf = (parameters: unknown): Record<string, unknown> =>
   (parameters as { properties: Record<string, unknown> }).properties;

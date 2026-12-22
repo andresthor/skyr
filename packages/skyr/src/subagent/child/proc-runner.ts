@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   readSnapshot,
   readStoredResult,
@@ -42,9 +42,16 @@ export function processRunner(
       return (async () => {
         if (platform() === "win32")
           throw new Error("no subprocess runner on this platform");
+        // A continued child's saved session sits in the dir its first run was given
+        const sessionDir =
+          spec.session === undefined
+            ? undefined
+            : "dir" in spec.session
+              ? spec.session.dir
+              : dirname(spec.session.resume);
         const jobDir =
-          spec.session !== undefined && "dir" in spec.session
-            ? join(spec.session.dir, "jobs", spec.id)
+          sessionDir !== undefined
+            ? join(sessionDir, "jobs", spec.id)
             : await mkdtemp(join(tmpdir(), "skyr-job-"));
         await mkdir(jobDir, { recursive: true });
         await writeJson(join(jobDir, "spec.json"), spec);
@@ -67,48 +74,47 @@ export function processRunner(
         const last = { turns: 0, toolCalls: 0 };
         let stalled = false;
         const stalledMs = o?.stalledMs ?? STALLED_MS;
-        const poll = setInterval(() => {
-          void (async () => {
-            const snap = await readFile(
-              join(jobDir, "activity.json"),
-              "utf8",
-            ).then(readSnapshot, () => undefined);
-            if (snap === undefined) return;
-            while (snap.toolCalls > last.toolCalls) {
-              // Delta tool calls share the snapshot's latest tool name.
-              onEvent({ type: "tool", name: snap.activity ?? "" });
-              last.toolCalls += 1;
-            }
-            if (snap.turns !== last.turns) {
-              last.turns = snap.turns;
-              onEvent({
-                type: "turn",
-                usage: {
-                  input: snap.tokens,
+        const report = async () => {
+          const snap = await readFile(
+            join(jobDir, "activity.json"),
+            "utf8",
+          ).then(readSnapshot, () => undefined);
+          if (snap === undefined) return;
+          while (snap.toolCalls > last.toolCalls) {
+            // Delta tool calls share the snapshot's latest tool name.
+            onEvent({ type: "tool", name: snap.activity ?? "" });
+            last.toolCalls += 1;
+          }
+          while (snap.turns > last.turns) {
+            last.turns += 1;
+            onEvent({
+              type: "turn",
+              usage: {
+                input: snap.tokens,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: snap.tokens,
+                cost: {
+                  input: 0,
                   output: 0,
                   cacheRead: 0,
                   cacheWrite: 0,
-                  totalTokens: snap.tokens,
-                  cost: {
-                    input: 0,
-                    output: 0,
-                    cacheRead: 0,
-                    cacheWrite: 0,
-                    total: 0,
-                  },
+                  total: 0,
                 },
-              });
-            }
-            const age = Date.now() - snap.now;
-            if (age > stalledMs && !stalled) {
-              stalled = true;
-              onEvent({ type: "stalled", stalled: true });
-            } else if (stalled && age <= stalledMs) {
-              stalled = false;
-              onEvent({ type: "stalled", stalled: false });
-            }
-          })();
-        }, POLL_MS);
+              },
+            });
+          }
+          const age = Date.now() - snap.now;
+          if (age > stalledMs && !stalled) {
+            stalled = true;
+            onEvent({ type: "stalled", stalled: true });
+          } else if (stalled && age <= stalledMs) {
+            stalled = false;
+            onEvent({ type: "stalled", stalled: false });
+          }
+        };
+        const poll = setInterval(() => void report(), POLL_MS);
 
         // Abort: SIGTERM (the child aborts its session, writes an aborted result, exits),
         // then a grace period, then SIGKILL. A kill leaves no result; the parent speaks.
@@ -123,6 +129,9 @@ export function processRunner(
 
         try {
           const code = await exited(child);
+          clearInterval(poll);
+          // What it did since the last poll; for a quick child, all of it
+          await report();
           const raw = await readFile(join(jobDir, "result.json"), "utf8").then(
             (body: string) => {
               try {

@@ -42,11 +42,14 @@ in-tree and its answer says so.
 
 With `background: true` on the call, it returns at once and each task's answer arrives later as a
 message that starts a new turn, once the parent is idle; answers that end while the parent is busy
-arrive together. Esc does not stop a background subagent; `/subagents` opens the bar on the live
+arrive together. After you stop the parent with Esc, an answer is shown but starts no turn; the
+model reads it with your next prompt. A foreground call moves to the background when you write a
+message or press `alt+w` ([details](background-shells.md#freeing)): Esc stops its subagents before
+that, not after. Esc does not stop a background subagent; `/subagents` opens the bar on the live
 ones and `/subagents stop <id|slot|all>` stops them, one task at a time or all (a slot is the number
 the bar shows, and a stop names what it stopped). A `/reload` stops background
 subagents; the reloaded session receives one message naming each, so the model knows their answers
-will not come. A call's row in the transcript is a record, `✓ agent "label"` with its turns, tokens,
+will not come. Quitting stops them too: [what a resumed session is told](background-shells.md#resuming). A call's row in the transcript is a record, `✓ agent "label"` with its turns, tokens,
 time and id; several tasks get a header with their shared mark (`!` for a mix) and one record each
 under it. An HTML export draws each finished skyr row (for the built-in tools, `grep` and `find`
 only: Pi's export template draws the others itself) with its running head above it, because Pi

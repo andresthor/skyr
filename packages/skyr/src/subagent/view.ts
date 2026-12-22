@@ -175,6 +175,15 @@ const fact = (text: string, kind: Fact["kind"]): Fact => ({
 });
 
 /**
+ * A run that ended while no session was open: its answer as `deliveredRecord` shows it, else the
+ * record of the run alone, since nothing was delivered.
+ */
+export const endedRecord = (run: RunSnapshot, body: string | undefined): Row =>
+  outcomeOf(run) === "done"
+    ? deliveredRecord(run, body)
+    : { head: { ...laneRecord(run), verb: "agent", background: true } };
+
+/**
  * A delivered answer as the record of the run that gave it: its lane, `← delivered`, and under it
  * the answer, which is shown only for a run that gave one. Delivery explains the mark of a run
  * that answered and is decoration on one that did not, where its reason comes first.

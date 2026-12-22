@@ -1,11 +1,15 @@
-// What a closing session leaves for the one that replaces it in the same process.
-import { expect, test } from "vitest";
+// What a closing session leaves for the next one on its file: in the same process, and in another.
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, onTestFinished, test } from "vitest";
 import {
   type ChildRecord,
+  forgetStopped,
   leaveStopped,
   takeStopped,
 } from "../src/subagent/handoff.js";
 import type { RunSnapshot } from "../src/subagent/store.js";
+import { scratchDir } from "./session.js";
 
 const SLOT = Symbol.for("skyr.subagent.stopped");
 
@@ -47,6 +51,7 @@ test("a hand-over is taken once: the second take finds nothing", () => {
 
   expect(takeStopped("/s/a.jsonl")).toEqual({
     reason: "reload",
+    at: expect.any(Number),
     runs: [run("one"), run("two")],
     records: [record("one")],
   });
@@ -121,6 +126,7 @@ test("children that can be continued cross without any stopped run", () => {
 
   expect(takeStopped("/s/a.jsonl")).toEqual({
     reason: "reload",
+    at: expect.any(Number),
     runs: [],
     records: [record("one")],
   });
@@ -162,4 +168,47 @@ test("a record missing any one field is dropped", () => {
 
   leaveStopped("/s/a.jsonl", "reload", [], [whole]);
   expect(takeStopped("/s/a.jsonl")?.records).toEqual([whole]);
+});
+
+/** The next Pi's view: the same disk, and none of this process's memory. */
+const inAnotherPi = () => Reflect.deleteProperty(globalThis, SLOT);
+
+test("another Pi finds the stopped runs until they are forgotten, without the children only this process could continue", () => {
+  const file = join(scratchDir("sessions"), "a.jsonl");
+  leaveStopped(file, "quit", [run("one")], [record("one")]);
+  inAnotherPi();
+
+  expect(takeStopped(file)).toEqual({
+    reason: "quit",
+    at: expect.any(Number),
+    runs: [run("one")],
+    records: [],
+  });
+  expect(takeStopped(file)?.runs).toEqual([run("one")]);
+  forgetStopped(file);
+  expect(takeStopped(file)).toBeUndefined();
+});
+
+test("a session opened in between does not cost the first one its runs", () => {
+  const dir = scratchDir("sessions");
+  const file = join(dir, "a.jsonl");
+  leaveStopped(file, "new", [run("one")], []);
+
+  expect(takeStopped(join(dir, "b.jsonl"))).toBeUndefined();
+  expect(takeStopped(file)?.runs).toEqual([run("one")]);
+});
+
+test("a torn file or one of another shape is dropped, never thrown on, nor is one that cannot be removed", () => {
+  const sessions = scratchDir("sessions");
+  const file = join(sessions, "a.jsonl");
+  const saved = join(sessions, "a", "stopped.json");
+  mkdirSync(join(sessions, "a"));
+  for (const text of ["{", "[]", '{"v":9}']) {
+    writeFileSync(saved, text);
+    expect(takeStopped(file), text).toBeUndefined();
+  }
+  chmodSync(join(sessions, "a"), 0o500);
+  onTestFinished(() => chmodSync(join(sessions, "a"), 0o700));
+  forgetStopped(file);
+  expect(existsSync(saved)).toBe(true);
 });

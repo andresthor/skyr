@@ -1,8 +1,9 @@
 /**
- * Pi's own local shell operations with one addition: a call still running at the limit is not
- * killed but kept running in this process as a background job. Pi stays in charge of the
- * process (spawn, pipes, kill); the move rejects Pi's `exec` with `Moved` while the inner run
- * carries on, and its end is recorded in the job dir by a continuation that only touches files.
+ * Pi's own local shell operations with one addition: a call still running at the limit, or that
+ * the user frees sooner, is not killed but kept running in this process as a background job. Pi
+ * stays in charge of the process (spawn, pipes, kill); the move rejects Pi's `exec` with `Moved`
+ * while the inner run carries on, and its end is recorded in the job dir by a continuation that
+ * only touches files.
  */
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { type FileHandle, open, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { BashOperations } from "@earendil-works/pi-coding-agent";
 import { errnoOf } from "../errno.js";
+import type { MovedBy } from "../front.js";
 import { logError } from "../log.js";
 import {
   adoptMoved,
@@ -28,14 +30,16 @@ const HEAD_CAP = 256 * 1024;
 const START_POLL_MS = 5;
 const START_WAIT_MS = 2_000;
 
+/** Why a call moved: `background` asked for it, it reached the limit, or the user freed it. */
+type MoveCause = "start" | "limit" | MovedBy;
+
 /** Rejects Pi's `exec` once the call has become a job; the tool turns it into the moved result. */
 export class Moved extends Error {
   constructor(
     readonly job: JobRecord,
     /** The call's last output, from memory. */
     readonly tail: string,
-    /** Moved by `background`, as against at the limit. */
-    readonly immediate: boolean,
+    readonly by: MoveCause,
   ) {
     super(`moved to the background as job ${job.id}`);
   }
@@ -82,8 +86,11 @@ function logWriter(dir: string, fail: (error: unknown) => void): LogWriter {
 
 /**
  * @param opts.command The model's command, as the job's record and title show it.
+ * @param opts.limitMs How long a call runs before it moves by itself; undefined for never.
+ * @param opts.hold Told of each call that runs, with the way to move it; `Front.hold`, or a no-op
+ *   for a call the user cannot move. The returned function is called once the call is over or moved.
  * @param opts.owner This Pi's identity token, or undefined while a call must not move (the
- *   session is not up, or has ended); read when the limit fires.
+ *   session is not up, or has ended); read when a move is asked for.
  * @param opts.identify Names the shell's process group and start time at the move.
  * @param opts.background Move as soon as the shell has written its pid instead of at the limit;
  *   with no pid within two seconds, or no owner, the call is an ordinary one that moves at the limit.
@@ -94,7 +101,8 @@ function logWriter(dir: string, fail: (error: unknown) => void): LogWriter {
  */
 export function movingOperations(opts: {
   ops: BashOperations;
-  limitMs: number;
+  limitMs: number | undefined;
+  hold(move: (by: MovedBy) => void): () => void;
   root: string;
   sessionId: string;
   command: string;
@@ -170,10 +178,11 @@ export function movingOperations(opts: {
         const finish = () => {
           if (timer) clearTimeout(timer);
           signal?.removeEventListener("abort", forward);
+          release();
           rmSync(pidFile, { force: true });
         };
 
-        async function tryMove(immediate: boolean): Promise<void> {
+        async function tryMove(by: MoveCause): Promise<void> {
           if (opts.owner() === undefined) return;
           const pid = readPid(pidFile);
           if (pid === undefined) return;
@@ -184,6 +193,7 @@ export function movingOperations(opts: {
           const owner = opts.owner();
           if (
             settled ||
+            moved ||
             logBroken ||
             signal?.aborted ||
             owner === undefined ||
@@ -205,10 +215,12 @@ export function movingOperations(opts: {
             startedAt,
           });
           // Anything that can throw comes before `moved`, which Pi's call cannot come back from.
-          const rejection = new Moved(job, tail, immediate);
+          const rejection = new Moved(job, tail, by);
           opts.onMoved(job);
           signal?.removeEventListener("abort", forward);
           moved = job;
+          release();
+          clearTimeout(timer);
           if (!log) openLog();
           reject(rejection);
         }
@@ -216,9 +228,10 @@ export function movingOperations(opts: {
         let timer: ReturnType<typeof setTimeout> | undefined;
         /** The limit counts from the call's start, whatever the wait for a pid took. */
         const armLimit = () => {
+          if (opts.limitMs === undefined) return;
           timer = setTimeout(
             () => {
-              tryMove(false).catch(fail);
+              tryMove("limit").catch(fail);
             },
             Math.max(0, opts.limitMs - (Date.now() - startedAt)),
           );
@@ -237,7 +250,7 @@ export function movingOperations(opts: {
               opts.owner() !== undefined
             ) {
               if (readPid(pidFile) !== undefined) {
-                await tryMove(true);
+                await tryMove("start");
                 break;
               }
               await nap(START_POLL_MS);
@@ -249,6 +262,9 @@ export function movingOperations(opts: {
 
         if (opts.background) startNow().catch(fail);
         else armLimit();
+        const release = opts.hold((by) => {
+          tryMove(by).catch(fail);
+        });
 
         // The continuation: touches files only, so a reload that replaced this instance does not
         // matter to it.

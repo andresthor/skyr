@@ -675,28 +675,37 @@ describe("bash rows", () => {
     expect(expanded.join("\n")).not.toContain("Showing lines");
   });
 
-  test("a moved job draws as the shells' running record with its id", async () => {
-    const host = await row({ command: "pnpm dev" });
-    host.update({
-      content: text(
-        "Still running after 10 s; moved to the background as job 707a40cb",
-      ),
-      details: {
-        job: {
-          id: "707a40cb",
-          command: "pnpm dev",
-          cwd: "/x",
-          log: "/x/out.log",
-          startedAt: 1,
-          status: "running",
+  test.each([
+    [undefined, "moved to the background"],
+    ["typed", "moved: you wrote"],
+    ["key", "moved by you"],
+    ["unheard of", "moved to the background"],
+  ])(
+    "a job moved by %s draws as the shells' running record with its id",
+    async (movedBy, why) => {
+      const host = await row({ command: "pnpm dev" });
+      host.update({
+        content: text(
+          "Still running after 10 s; moved to the background as job 707a40cb",
+        ),
+        details: {
+          job: {
+            id: "707a40cb",
+            command: "pnpm dev",
+            cwd: "/x",
+            log: "/x/out.log",
+            startedAt: 1,
+            status: "running",
+          },
+          movedBy,
+          "tengi:task": { source: "x", id: "707a40cb" },
         },
-        "tengi:task": { source: "x", id: "707a40cb" },
-      },
-    });
-    expect(plain(host.lines(80))[1]).toMatch(
-      /^ • bash & +pnpm dev +moved to the background +707a40cb$/,
-    );
-  });
+      });
+      expect(plain(host.lines(80))[1]).toMatch(
+        new RegExp(`^ • bash & +pnpm dev +${why} +707a40cb$`),
+      );
+    },
+  );
 
   test("an unknown details shape draws Pi's row, and a hostile command and output never crash Pi's renderer at 20, 40 and 86 columns", async () => {
     const resolvers = await registered();

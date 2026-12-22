@@ -10,17 +10,36 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
+  SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import { errnoOf } from "../errno.js";
+import type { Front, MovedBy } from "../front.js";
 import { loadPi } from "../pi.js";
+import type { StartNotice } from "../start-notice.js";
 import { clip, quoted, sanitize } from "../ui/text.js";
 import { DEFAULT_TOOLS, type loadAgents, parseTools } from "./agents.js";
 import { GRACE_MS } from "./child/proc-runner.js";
 import { readStoredResult } from "./child/protocol.js";
 import { registerChildTools } from "./child/tools.js";
-import { type ChildRecord, leaveStopped, takeStopped } from "./handoff.js";
-import { answer, delivery, type LaneOutcome, noAnswer } from "./result.js";
+import {
+  type ChildRecord,
+  childSessionDir,
+  diedRun,
+  forgetStopped,
+  leaveStopped,
+  markTold,
+  removeQuietly,
+  takeStopped,
+  wasTold,
+} from "./handoff.js";
+import {
+  answer,
+  delivery,
+  type LaneOutcome,
+  type Moved,
+  noAnswer,
+} from "./result.js";
 import { runnerFor, spawnCheck } from "./runner.js";
 import {
   createRunStore,
@@ -106,20 +125,32 @@ type CallContext = Pick<
 /** What `loadAgents` found at the latest session start. */
 type Agents = Pick<Awaited<ReturnType<typeof loadAgents>>, "agents" | "errors">;
 
+/** What a foreground call returns: every task's outcome, or what had ended when the user freed it. */
+interface CallResult {
+  /** Every task's run, in task order. */
+  runs: RunSnapshot[];
+  /** The tasks that ended, in task order. */
+  ended: LaneOutcome[];
+  /** The tasks still going, which deliver their answers later; absent when there are none. */
+  moved?: Moved;
+}
+
 interface Runs {
   /** Running children, for the bar, ACP and `/subagents`; read-only. */
   readonly store: Pick<RunStore, "running" | "subscribe">;
   /**
    * Foreground. Resolves every task, then claims each in task order, before the first await; any
    * bad task throws one model-facing error naming every bad task, having claimed nothing.
-   * `signal` (Esc) stops every child. Settles once every child has, in task order, and never
-   * rejects after the claim: a stop or a failure is that outcome's `error`.
+   * `signal` (Esc) stops every child. Settles once every child has, or once the user frees the
+   * call, where it `canMove`: the children still going then ignore `signal` and deliver as
+   * `start`'s do. Never rejects after the claim: a stop or a failure is that outcome's `error`.
    */
   run(
     tasks: readonly Static<typeof Task>[],
     signal: AbortSignal | undefined,
     ctx: CallContext,
-  ): Promise<LaneOutcome[]>;
+    o: { canMove: boolean },
+  ): Promise<CallResult>;
   /**
    * Background. Resolves and claims as `run` does, then returns each task's start snapshot. The
    * children ignore Esc, and each queues its own delivery for the idle parent; nothing after the
@@ -136,11 +167,15 @@ interface Runs {
   /** `/subagents stop <id|all>`: the notice. */
   stop(target: string): { text: string; level: "info" | "warning" };
   /**
-   * Session start: forget the last session, sweep crashed job dirs, deliver what they hold. A
-   * reload of this session file also restores the children it could continue, and delivers the
-   * background runs it stopped as a message that starts no turn of its own.
+   * Session start, for Pi's `reason`: forget the last session, and tell in one message of every run
+   * of this session file that ended untold: the ones its last session stopped, the answers and the
+   * dead children in its job dirs. A reload also restores the children it could continue, and only
+   * after one does an answer found start a turn: a resumed session waits for the user.
    */
-  open(parentFile: string | undefined): Promise<void>;
+  open(
+    parentFile: string | undefined,
+    reason: SessionStartEvent["reason"],
+  ): Promise<void>;
   /**
    * Session shutdown: stop every child with `reason`; forget records and pending answers. The
    * background runs it stops and the children it could continue are left for the next session on
@@ -175,6 +210,15 @@ interface Call {
   continueOf?: ChildRecord;
 }
 
+/** A child that `launch` started. */
+interface Lane {
+  started: RunSnapshot;
+  /** Never rejects. */
+  settled: Promise<LaneOutcome>;
+  /** Marks the run as one its call no longer waits for; returns it as it now stands. */
+  move(by: MovedBy): RunSnapshot;
+}
+
 /** A writer's place in its directory's queue. */
 interface Slot {
   chain: Promise<void>;
@@ -187,21 +231,36 @@ class UnknownAgent extends Error {}
 const errorText = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
+/** The `reason` of a run whose Pi was killed before it could stop it. */
+const PI_GONE = "gone";
+
 /** What follows "was stopped" when the session's end, not the user, stopped a child. */
 const sessionStop = (reason: unknown) =>
-  reason === "reload" ? " because Pi reloaded" : " because the session ended";
+  reason === "reload"
+    ? " because Pi reloaded"
+    : reason === PI_GONE
+      ? " because Pi ended"
+      : " because the session ended";
+
+interface StoppedHow {
+  /** The `session_shutdown` reason, or `PI_GONE`. */
+  reason: string;
+  /** Epoch ms. */
+  at: number;
+  /** Its saved session can be given to `continue`. */
+  continuable: boolean;
+}
 
 /** How long a child the session's end stopped may keep writing: its kill grace, and its exit. */
 const STOP_SETTLE_MS = GRACE_MS + 1_000;
 
 /**
- * What a background run reads as when a session's end stopped it and its own call is gone. A
- * worktree that exists is stated: the run may have written there before it stopped.
+ * What a background run reads as when its session's end, at `at`, stopped it and its own call is
+ * gone. A worktree that exists is stated: the run may have written there before it stopped.
  */
 async function stoppedOutcome(
   run: RunSnapshot,
-  reason: string,
-  continuable: boolean,
+  { reason, at, continuable }: StoppedHow,
 ): Promise<LaneOutcome> {
   const { body, error } = noAnswer(labelOf(run), {
     stoppedBy: sessionStop(reason),
@@ -209,8 +268,8 @@ async function stoppedOutcome(
   });
   const plan = run.worktree;
   // A child that was running keeps writing through its kill grace, so no read of its tree is
-  // final; one still queued never wrote.
-  const settling = run.status !== "queued";
+  // final until then; one still queued never wrote.
+  const settling = run.status !== "queued" && Date.now() < at + STOP_SETTLE_MS;
   const state =
     plan === undefined
       ? "absent"
@@ -247,15 +306,19 @@ async function stoppedOutcome(
           ]
         : []),
     ],
-    run: { ...run, status: "aborted", endedAt: Date.now(), error },
+    run: {
+      ...run,
+      status: "aborted",
+      endedAt: at,
+      // The row of a resumed session says it as a stopped job's does
+      error:
+        reason === "reload"
+          ? error
+          : reason === PI_GONE
+            ? "ended with Pi"
+            : "ended with the session",
+    },
   };
-}
-
-/** The directory where one session's child sessions live, next to the parent's .jsonl. */
-function childSessionDir(parentFile: string | undefined): string | undefined {
-  return parentFile === undefined
-    ? undefined
-    : join(dirname(parentFile), basename(parentFile, ".jsonl"));
 }
 
 /**
@@ -277,17 +340,48 @@ function savedSessionOf(
   }
 }
 
+/** What names the worktree a child of `base` ran in, when its own plan of it is gone: its writes live on there. */
+function leftWorktree(base: string, id: string) {
+  const dir = join(base, "worktrees", id.slice(0, 8));
+  return existsSync(dir)
+    ? [
+        {
+          kind: "line" as const,
+          text: `Ran in worktree ${dir} — its writes are uncommitted there; nothing deletes it`,
+        },
+      ]
+    : [];
+}
+
+interface Swept {
+  /** Finished with a result. */
+  recovered: LaneOutcome[];
+  /** Ended without one, and in no hand-over. */
+  died: LaneOutcome[];
+  /** A child of a parent that is gone still runs. */
+  alive: boolean;
+  /** The dirs of runs that are over: the caller removes them once it has told of them. */
+  dirs: string[];
+  /** The dirs of runs in `stopped` whose child still runs: the caller marks them once it has told of them. */
+  dying: string[];
+}
+
 /**
- * A crashed parent's finished children wait in their job dirs. On any session start the
- * valid results are delivered once; dirs older than a day are reaped, and the freshly
- * delivered ones right after their read.
+ * The children a parent left in their job dirs. `stopped` holds the ids its session handed over
+ * as stopped. Of a run already told as stopped only an answer is news. Dirs that say nothing are
+ * reaped after a day.
  */
 async function sweepJobs(
   parentFile: string | undefined,
-): Promise<LaneOutcome[]> {
+  stopped: ReadonlySet<string>,
+): Promise<Swept> {
   const recovered: LaneOutcome[] = [];
+  const died: LaneOutcome[] = [];
+  const dirs: string[] = [];
+  const dying: string[] = [];
+  let alive = false;
   const base = childSessionDir(parentFile);
-  if (base === undefined) return [];
+  if (base === undefined) return { recovered, died, alive, dirs, dying };
   const jobsRoot = join(base, "jobs");
 
   const entries = await readdir(jobsRoot, { withFileTypes: true }).catch(
@@ -307,6 +401,23 @@ async function sweepJobs(
     );
     const stored = raw === undefined ? undefined : readStoredResult(raw);
     if (stored === undefined) {
+      const run = await diedRun(jobDir, entry.name);
+      if (run === "alive") alive = true;
+      if (stopped.has(entry.name)) {
+        (run === "alive" ? dying : dirs).push(jobDir);
+        continue;
+      }
+      if (typeof run === "object") {
+        dirs.push(jobDir);
+        if (wasTold(jobDir)) continue;
+        const outcome = await stoppedOutcome(run, {
+          reason: PI_GONE,
+          at: run.endedAt ?? Date.now(),
+          continuable: false,
+        });
+        died.push({ ...outcome, notes: leftWorktree(base, entry.name) });
+        continue;
+      }
       // Aged-out leftovers only: a live sibling session's job dirs stay untouched.
       const stamp = await stat(jobDir).catch(() => undefined);
       if (
@@ -318,7 +429,8 @@ async function sweepJobs(
         );
       continue;
     }
-    await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
+    dirs.push(jobDir);
+    if (stored.status === "aborted" && wasTold(jobDir)) continue;
     const { body, spill, error } = await answer(
       labelOf(stored),
       entry.name,
@@ -331,21 +443,9 @@ async function sweepJobs(
       },
       { recovered: true },
     );
-    // A recovered bare writer keeps stating its worktree: the writes live on there.
-    const worktreeDir = join(base, "worktrees", entry.name.slice(0, 8));
     recovered.push({
       body,
-      notes: [
-        ...(spill ? [spill] : []),
-        ...(existsSync(worktreeDir)
-          ? [
-              {
-                kind: "line" as const,
-                text: `Ran in worktree ${worktreeDir} — its writes are uncommitted there; nothing deletes it`,
-              },
-            ]
-          : []),
-      ],
+      notes: [...(spill ? [spill] : []), ...leftWorktree(base, entry.name)],
       run: {
         id: entry.name,
         ...(stored.agent !== undefined ? { agent: stored.agent } : {}),
@@ -361,12 +461,14 @@ async function sweepJobs(
       usage: stored.usage,
     });
   }
-  return recovered;
+  return { recovered, died, alive, dirs, dying };
 }
 
 export function createRuns(
   pi: Pick<ExtensionAPI, "getSettings" | "sendMessage">,
   agents: () => Agents,
+  startNotice: StartNotice,
+  front: Front,
 ): Runs {
   const store = createRunStore();
   // One writer per directory: a key's chain resolves once every earlier writer has released.
@@ -724,14 +826,20 @@ export function createRuns(
 
   /**
    * One message for everything that finished, so a second send never lands in a steer queue.
-   * `triggerTurn` false only delivers it: the model reads it on its next prompt.
+   * `wantsTurn` false, or a run the user stopped, only delivers it: the model reads it on its next
+   * prompt. `sent` runs once it is out, or at once when there is nothing to send.
    */
-  function flush(triggerTurn = true): void {
-    if (pending.length === 0) return;
+  function flush(wantsTurn = true, sent = () => {}): void {
+    if (pending.length === 0) {
+      sent();
+      return;
+    }
     // `delivery` never throws: every field it reads is checked where it enters.
     const text = delivery(pending);
     const details = pending.map((o) => ({ ...o.run, usage: o.usage }));
     pending = [];
+    const triggerTurn = wantsTurn && !front.stopped();
+    if (startNotice.add({ text, details, triggerTurn, sent })) return;
     pi.sendMessage(
       {
         customType: MESSAGE_TYPE,
@@ -741,6 +849,7 @@ export function createRuns(
       },
       { triggerTurn },
     );
+    sent();
   }
 
   /**
@@ -752,7 +861,7 @@ export function createRuns(
     ctx: CallContext,
     background: boolean,
     signal?: AbortSignal,
-  ): { started: RunSnapshot; settled: Promise<LaneOutcome> }[] {
+  ): Lane[] {
     const calls = resolveAll(tasks, ctx);
     // Read before the claims: nothing that can throw sits between them and the releases below.
     const parentFile = ctx.sessionManager.getSessionFile();
@@ -843,7 +952,11 @@ export function createRuns(
           if (slot?.behind) {
             await slot.wait(childSignal);
             if (childSignal.aborted) return stoppedWithoutResult();
-            const { behind: _, ...rest } = started;
+            const {
+              behind: _,
+              activity: __,
+              ...rest
+            } = store.get(id) ?? started;
             started = { ...rest, status: "running" };
             store.apply(id, { type: "start", snapshot: started });
           }
@@ -945,6 +1058,12 @@ export function createRuns(
 
       return {
         started: snapshot,
+        move(by) {
+          store.apply(id, { type: "moved", by });
+          const { activity: _, ...now } = store.get(id) ?? started;
+          started = { ...now, background: true, movedBy: by };
+          return started;
+        },
         // A throw after the claim is this run's failure, not the call's: Pi keeps a tool's own
         // result after Esc, so a stopped run still hands back its details.
         settled: finish().catch((error: unknown) =>
@@ -954,40 +1073,86 @@ export function createRuns(
     });
   }
 
+  /** Queues the outcome for the parent once the run ends, unless the session of `born` is over. */
+  function deliverLater(
+    { settled }: Lane,
+    ctx: CallContext,
+    born: number,
+  ): void {
+    void settled.then((outcome) => {
+      if (born !== generation) return;
+      if (endedWithoutAnswer(outcome.run))
+        for (const listener of failureListeners)
+          try {
+            listener(outcome.run);
+          } catch {
+            // A listener's throw must not cost the delivery
+          }
+      pending.push(outcome);
+      let idle: boolean;
+      try {
+        idle = ctx.isIdle();
+      } catch {
+        // The runner is stale because the host disposed or reloaded the session without
+        // events; the instance is gone, so there is nothing to deliver to.
+        return;
+      }
+      if (idle) flush();
+    });
+  }
+
   return {
     store,
-    async run(tasks, signal, ctx) {
-      return Promise.all(
-        launch(tasks, ctx, false, signal).map(({ settled }) => settled),
+    async run(calls, signal, ctx, { canMove }) {
+      const born = generation;
+      // Esc reaches the children through this one, so a freed call can let go of it
+      const esc = new AbortController();
+      const stop = () => esc.abort(signal?.reason);
+      if (signal?.aborted) stop();
+      const lanes = launch(calls, ctx, false, esc.signal);
+      signal?.addEventListener("abort", stop, { once: true });
+      const outcomes: (LaneOutcome | undefined)[] = lanes.map(() => undefined);
+      const all = Promise.all(
+        lanes.map(async ({ settled }, i) => {
+          const outcome = await settled;
+          outcomes[i] = outcome;
+          return outcome;
+        }),
       );
+      let release = () => {};
+      const freed = new Promise<MovedBy>((resolve) => {
+        if (canMove) release = front.hold(resolve);
+      });
+      const by = await Promise.race([all.then(() => undefined), freed]);
+      release();
+      signal?.removeEventListener("abort", stop);
+      if (by === undefined || esc.signal.aborted || outcomes.every(Boolean)) {
+        const ended = await all;
+        return { runs: ended.map(({ run }) => run), ended };
+      }
+      const tasks: Moved["tasks"] = [];
+      const runs = lanes.map((lane, i) => {
+        const outcome = outcomes[i];
+        if (outcome) return outcome.run;
+        deliverLater(lane, ctx, born);
+        const run = lane.move(by);
+        tasks.push({ run, n: i + 1 });
+        return run;
+      });
+      return {
+        runs,
+        ended: outcomes.flatMap((outcome) => outcome ?? []),
+        moved: { by, tasks },
+      };
     },
     start(tasks, ctx) {
       const born = generation;
-      return launch(tasks, ctx, true).map(({ started, settled }) => {
-        void settled.then((outcome) => {
-          if (born !== generation) return;
-          if (endedWithoutAnswer(outcome.run))
-            for (const listener of failureListeners)
-              try {
-                listener(outcome.run);
-              } catch {
-                // A listener's throw must not cost the delivery
-              }
-          pending.push(outcome);
-          let idle: boolean;
-          try {
-            idle = ctx.isIdle();
-          } catch {
-            // The runner is stale because the host disposed or reloaded the session without
-            // events; the instance is gone, so there is nothing to deliver to.
-            return;
-          }
-          if (idle) flush();
-        });
-        return started;
+      return launch(tasks, ctx, true).map((lane) => {
+        deliverLater(lane, ctx, born);
+        return lane.started;
       });
     },
-    flush,
+    flush: () => flush(),
     onFailed(listener) {
       failureListeners.add(listener);
       return () => void failureListeners.delete(listener);
@@ -1010,7 +1175,7 @@ export function createRuns(
       });
       return { text: `subagent: stopping ${named.join(", ")}`, level: "info" };
     },
-    async open(parentFile) {
+    async open(parentFile, reason) {
       store.clear();
       sessionAbort = new AbortController();
       canSpawn = spawnCheck();
@@ -1019,8 +1184,12 @@ export function createRuns(
       records.clear();
       runningContinues.clear();
       sessionFile = parentFile;
-      const recovered = await sweepJobs(parentFile);
       const stopped = takeStopped(parentFile);
+      const { recovered, died, alive, dirs, dying } = await sweepJobs(
+        parentFile,
+        new Set(stopped?.runs.map((run) => run.id)),
+      );
+      if (!alive) startNotice.nothingRuns("agents");
       for (const record of stopped?.records ?? []) {
         // A record is only as good as the directory and session it names.
         if (
@@ -1029,20 +1198,36 @@ export function createRuns(
         )
           records.set(record.id, record);
       }
-      // A SIGTERMed process child can finish its result before the sweep reads it; that answer
-      // is the run's, and a notice that it was stopped would contradict it.
-      const notices = stopped
-        ? await Promise.all(
-            stopped.runs
-              .filter((run) => !recovered.some((r) => r.run.id === run.id))
-              .map((run) =>
-                stoppedOutcome(run, stopped.reason, records.has(run.id)),
-              ),
-          )
-        : [];
-      pending.push(...recovered, ...notices);
-      // A crashed child's answer asks for work; a reload's notice only informs.
-      flush(recovered.length > 0);
+      // A SIGTERMed child can still finish: that answer is the run's, and no notice may contradict
+      // it. A result that only says it was stopped adds what it spent.
+      const stoppedRuns = stopped?.runs ?? [];
+      const spent = new Map(
+        recovered.flatMap(({ run, usage }) =>
+          run.status === "aborted" && stoppedRuns.some((r) => r.id === run.id)
+            ? [[run.id, usage] as const]
+            : [],
+        ),
+      );
+      const answers = recovered.filter(({ run }) => !spent.has(run.id));
+      const notices = await Promise.all(
+        stoppedRuns
+          .filter((run) => !answers.some((a) => a.run.id === run.id))
+          .map(async (run) => {
+            const outcome = await stoppedOutcome(run, {
+              reason: stopped?.reason ?? PI_GONE,
+              at: stopped?.at ?? Date.now(),
+              continuable: records.has(run.id),
+            });
+            return { ...outcome, usage: spent.get(run.id) };
+          }),
+      );
+      pending.push(...answers, ...notices, ...died);
+      // Kept until the message is out: a quit before that leaves them for the next start
+      flush(reason === "reload" && answers.length > 0, () => {
+        forgetStopped(parentFile);
+        for (const dir of dirs) removeQuietly(dir);
+        for (const dir of dying) markTold(dir);
+      });
     },
     close(reason) {
       generation += 1;

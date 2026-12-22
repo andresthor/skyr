@@ -11,6 +11,7 @@ import type {
   SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { loadPi } from "../pi.js";
+import { olderPrompts, textOfContent } from "../prompt-history.js";
 import { type Tier, tierOf } from "../ui/caps.js";
 import type { Paint } from "../ui/palette.js";
 import type { BarKeys } from "./bar.js";
@@ -30,6 +31,8 @@ export interface EditorHost {
   ): Promise<void>;
   /** Whether Pi still has the host's own factory installed. */
   owns(ui: { getEditorComponent(): unknown }): boolean;
+  /** Whether skyr's installed editor lacks focus, as under a dialog. False when it is not Pi's. */
+  covered(ui: { getEditorComponent(): unknown }): boolean;
   /** A session ended: a mount still waiting for Pi's module installs nothing. */
   stop(): void;
 }
@@ -44,13 +47,8 @@ function promptsOf(
   const prompts: string[] = [];
   for (const entry of sessionManager.buildContextEntries()) {
     if (entry.type !== "message" || entry.message.role !== "user") continue;
-    const { content } = entry.message;
-    // Entries are read unvalidated: old or hand-edited files hold user messages without content, which Pi reads as empty
-    if (typeof content === "string") prompts.push(content);
-    else if (Array.isArray(content))
-      prompts.push(
-        content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-      );
+    const text = textOfContent(entry.message.content);
+    if (text !== undefined) prompts.push(text);
   }
   return prompts;
 }
@@ -60,14 +58,19 @@ export function createEditorHost(deps: {
   bar: BarKeys;
   /** The exact frames the chrome last gave Pi's loader, which is how the working line knows its indicator. */
   ownFrames: () => readonly string[];
+  /** Whether a draft is parked, for the mark on the editor's rule. */
+  parked: () => boolean;
   /** Test seam; the terminal's own tier when not given. */
   mode?: Tier;
 }): EditorHost {
   const mode = deps.mode ?? tierOf(process.env);
   let extension: Parameters<EditorHost["extend"]>[0] | undefined;
   let factory: Parameters<ExtensionUIContext["setEditorComponent"]>[0];
+  let built: CustomEditor | undefined;
   // Bumped by every mount and by stop(), so a mount that lost the race to either installs nothing
   let generation = 0;
+  const owns: EditorHost["owns"] = (ui) =>
+    factory !== undefined && ui.getEditorComponent() === factory;
   return {
     extend(next) {
       extension = next;
@@ -79,7 +82,10 @@ export function createEditorHost(deps: {
       if (installed && installed !== factory) return;
       // At startup Pi fills the editor after the bind; otherwise it filled the editor this one replaces
       let unfilled = reason === "startup";
-      const { CustomEditor } = await loadPi();
+      const [{ CustomEditor }, older] = await Promise.all([
+        loadPi(),
+        olderPrompts(ctx.sessionManager),
+      ]);
       if (mine !== generation) return;
       // Pi's theme handle is one live proxy, so /theme reaches the editor
       const paint: Paint = { theme: ctx.ui.theme, mode };
@@ -103,6 +109,7 @@ export function createEditorHost(deps: {
           paint,
           working: deps.working,
           ownFrames: deps.ownFrames,
+          parked: deps.parked,
           notify,
         },
       );
@@ -112,15 +119,22 @@ export function createEditorHost(deps: {
           embedWorkingStatus: true,
         });
         // Read per build: Pi builds again after prompts the first build never saw
+        const current = promptsOf(ctx.sessionManager);
+        const own = new Set(current.map((prompt) => prompt.trim()));
+        // Earlier sessions first, so ↑ reaches this session's prompts before theirs
+        for (const prompt of older)
+          if (!own.has(prompt)) editor.addToHistory(prompt);
         if (!unfilled)
-          for (const prompt of promptsOf(ctx.sessionManager))
-            editor.addToHistory(prompt);
+          for (const prompt of current) editor.addToHistory(prompt);
         unfilled = false;
+        built = editor;
         return editor;
       };
       ctx.ui.setEditorComponent(factory);
     },
-    owns: (ui) => factory !== undefined && ui.getEditorComponent() === factory,
+    owns,
+    // An editor another extension replaced never has focus again
+    covered: (ui) => owns(ui) && built !== undefined && !built.focused,
     stop() {
       generation += 1;
     },

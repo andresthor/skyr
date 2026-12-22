@@ -32,7 +32,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { errnoOf } from "../errno.js";
 import { isRecord } from "../guards.js";
 import { identify } from "../shells/job.js";
@@ -109,19 +109,27 @@ const INBOX_NAME =
  */
 export const shortId = (sessionId: string) => sessionId.slice(-8);
 
+/** What a session with no name goes by: its folder and the end of its id. */
+export const folderName = (cwd: string, sessionId: string) =>
+  `${basename(cwd) || "pi"}-${sessionId.slice(-4)}`;
+
 /**
- * The peers `to` names: by name or session id, whole or as shown, else by a part of 4 or more
- * characters of the session id. Pi's `send_peer` and the server's `pi_send` both resolve with it,
+ * The peers `to` names: by name or session id, whole or as shown, else by the folder name a
+ * session with a `cwd` had before it was named, else by a part of 4 or more characters of the
+ * session id. Pi's `send_peer` and the server's `pi_send` both resolve with it,
  * so what one side shows the other can use.
  */
-export function matchPeers<T extends { name: string; sessionId: string }>(
-  peers: readonly T[],
-  to: string,
-): T[] {
+export function matchPeers<
+  T extends { name: string; sessionId: string; cwd?: string },
+>(peers: readonly T[], to: string): T[] {
   const exact = peers.filter(
     (p) => p.name === to || p.sessionId === to || shortId(p.sessionId) === to,
   );
   if (exact.length > 0) return exact;
+  const former = peers.filter(
+    (p) => p.cwd !== undefined && folderName(p.cwd, p.sessionId) === to,
+  );
+  if (former.length > 0) return former;
   return to.length >= 4 ? peers.filter((p) => p.sessionId.includes(to)) : [];
 }
 

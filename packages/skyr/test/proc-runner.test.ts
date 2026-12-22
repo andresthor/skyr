@@ -4,7 +4,7 @@ import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { processRunner } from "../src/subagent/child/proc-runner.js";
 
 const fixture = (name: string) =>
@@ -42,6 +42,40 @@ test("a clean child reports verbatim through the Runner surface", async () => {
   expect(result.status).toBe("done");
   expect(result.text).toBe("THE ANSWER");
   expect(result.usage.input).toBe(3);
+});
+
+test("a child that ends before the first poll still has its last turns and tool calls reported", async () => {
+  const events: { type: string }[] = [];
+  await processRunner(fixture("quick.js")).run(
+    specOf(await jobDir()),
+    new AbortController().signal,
+    (event) => events.push(event),
+  );
+  expect(events.map((event) => event.type).sort()).toEqual([
+    "tool",
+    "turn",
+    "turn",
+  ]);
+  expect(events.at(-1)).toMatchObject({ usage: { totalTokens: 1_234 } });
+});
+
+test("a continued child works in the same jobs dir as its first run, where the next session start looks", async () => {
+  const dir = await jobDir();
+  const spec = {
+    ...specOf(dir),
+    session: { resume: join(dir, "2026_spec-id-1234.jsonl") },
+  };
+  const stop = new AbortController();
+  const running = processRunner(fixture("hang.js")).run(
+    spec,
+    stop.signal,
+    () => {},
+  );
+  await vi.waitFor(() =>
+    expect(existsSync(join(dir, "jobs", spec.id, "spec.json"))).toBe(true),
+  );
+  stop.abort();
+  await running;
 });
 
 test("a child that dies instantly reports failed, with the exit code named", async () => {

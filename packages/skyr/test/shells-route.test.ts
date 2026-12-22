@@ -6,9 +6,9 @@ const route = (call: object, limit: number) =>
 
 test.each([
   ["a nested call", { toolCallId: "a/1" }, 120_000, "plain"],
-  ["a timeout under the limit", { timeout: 30 }, 120_000, "plain"],
-  ["a timeout equal to the limit", { timeout: 120 }, 120_000, "plain"],
-  ["a zero timeout, which Pi rejects itself", { timeout: 0 }, 120_000, "plain"],
+  ["a timeout under the limit", { timeout: 30 }, 120_000, "stay"],
+  ["a timeout equal to the limit", { timeout: 120 }, 120_000, "stay"],
+  ["a zero timeout, which Pi rejects itself", { timeout: 0 }, 120_000, "stay"],
   ["a timeout over the limit", { timeout: 121 }, 120_000, "move"],
   ["no timeout", {}, 120_000, "move"],
   ["background and no timeout", { background: true }, 120_000, "start"],
@@ -19,7 +19,7 @@ test.each([
     "start",
   ],
   ["a 1 s timeout against a 500 ms limit", { timeout: 1 }, 500, "move"],
-  ["a 0.5 s timeout against a 500 ms limit", { timeout: 0.5 }, 500, "plain"],
+  ["a 0.5 s timeout against a 500 ms limit", { timeout: 0.5 }, 500, "stay"],
 ] as const)("%s routes as %s", (_name, call, limit, want) => {
   expect(route(call, limit)).toBe(want);
 });

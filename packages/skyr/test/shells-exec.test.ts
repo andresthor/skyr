@@ -2,6 +2,7 @@
 // one still running at the limit becomes a job. Children wait on gate files, never on the clock.
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -76,7 +77,7 @@ async function rig(o: Options = {}) {
   const root = given ?? scratchDir("shells");
   const pidDir = join(root, ".pending");
   if (pending !== false) mkdirSync(pidDir, { recursive: true });
-  const limitMs = o.limitMs ?? 80;
+  const limitMs = "limitMs" in o ? o.limitMs : 80;
   const moved: JobRecord[] = [];
   const calls: Promise<unknown>[] = [];
   const ends: Promise<JobRecord>[] = [];
@@ -88,6 +89,7 @@ async function rig(o: Options = {}) {
     root,
     sessionId: "s1",
     command,
+    hold: () => () => {},
     background: false,
     truncateTail: pi.truncateTail,
     owner: () => "owner-token",
@@ -138,7 +140,7 @@ async function rig(o: Options = {}) {
   /** The limit is fake, so it must not fire before the shell has written its pid. */
   const fire = async () => {
     if (pending !== false) await pidWritten();
-    vi.advanceTimersByTime(limitMs);
+    vi.advanceTimersByTime(limitMs ?? 0);
   };
   return {
     root,
@@ -412,7 +414,7 @@ test("a background call moves as soon as the shell has written its pid, within t
   const r = await rig({ background: true, limitMs: 60_000 });
   const start = Date.now();
   const moved = await r.startsNow();
-  expect(moved.immediate).toBe(true);
+  expect(moved.by).toBe("start");
   expect(moved.job.startedAt).toBeLessThan(start + 100);
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -432,7 +434,7 @@ test("a background call that cannot move at once moves at the limit, counted fro
   await r.pidWritten();
   await vi.advanceTimersByTimeAsync(6_000);
   const moved = await expectMoved(call);
-  expect(moved.immediate).toBe(false);
+  expect(moved.by).toBe("limit");
   expect(moved.job.startedAt).toBe(start);
   expect(Date.now() - start).toBe(10_000);
 });
@@ -460,6 +462,54 @@ test.each([
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+/** A rig whose user can move the call: `free` is what `Front` would call. */
+async function freeable(o: Options = {}) {
+  let move: ((by: "typed" | "key") => void) | undefined;
+  const r = await rig({
+    ...o,
+    hold: (m) => {
+      move = m;
+      return () => {
+        move = undefined;
+      };
+    },
+  });
+  return { ...r, free: () => move?.("typed"), held: () => move !== undefined };
+}
+
+test("the user moves a call that has no limit of its own, and its timeout is then the job's deadline", async () => {
+  const r = await freeable({ limitMs: undefined });
+  const call = r.run(undefined, 30);
+  await r.pidWritten();
+  r.free();
+  const moved = await expectMoved(call);
+  expect(moved.by).toBe("typed");
+  expect(r.held()).toBe(false);
+  vi.advanceTimersByTime(30_000);
+  await r.ended();
+  expect(readFileSync(join(moved.job.dir, "exit"), "utf8")).toMatch(/^124 /);
+});
+
+test("a call freed twice in the tick its limit fires becomes one job, and nothing is logged as an error", async () => {
+  const r = await freeable({ limitMs: 10_000 });
+  const call = r.run();
+  await r.pidWritten();
+  r.free();
+  r.free();
+  vi.advanceTimersByTime(10_000);
+  await expectMoved(call);
+  await settled();
+  expect(r.moved).toHaveLength(1);
+  expect(dirsOf(r.root)).toEqual([r.moved[0]!.id]);
+  expect(existsSync(join(r.root, "error.log"))).toBe(false);
+});
+
+test("a call that ends by itself lets go of its place", async () => {
+  const r = await freeable({ command: () => "echo hi" });
+  expect(await r.run()).toEqual({ exitCode: 0 });
+  expect(r.held()).toBe(false);
+});
 
 test("a background call in a bad cwd is Pi's error and records no job", async () => {
   const r = await rig({

@@ -10,6 +10,7 @@ import { type BarHandle, createBar } from "./bar.js";
 import { BAR_KEYS } from "./bar-view.js";
 import { createEditorHost, type EditorHost } from "./editor-host.js";
 import { createFooter } from "./footer.js";
+import { registerStash } from "./stash.js";
 import { trackWorking } from "./working.js";
 
 export interface Chrome {
@@ -26,7 +27,13 @@ export function registerChrome(pi: ExtensionAPI): Chrome {
   const bar = createBar(() => working.state().since !== undefined);
   // The frames Pi's loader holds now; the working line draws only for an indicator it recognises as these
   let ownFrames: readonly string[] = [];
-  const editor = createEditorHost({ working, bar, ownFrames: () => ownFrames });
+  const { parked } = registerStash(pi, (ui) => editor.covered(ui));
+  const editor = createEditorHost({
+    working,
+    bar,
+    ownFrames: () => ownFrames,
+    parked,
+  });
   const footer = createFooter();
   pi.on("session_start", async (_event, ctx) => {
     bar.stop();

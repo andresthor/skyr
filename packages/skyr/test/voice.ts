@@ -7,6 +7,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type AgentSession,
   CustomEditor,
   type ExtensionAPI,
 } from "@earendil-works/pi-coding-agent";
@@ -14,6 +15,7 @@ import {
   type Color,
   CURSOR_MARKER,
   indexedColor,
+  type KeyId,
   parseColor,
   renderFakeCursor,
   rgbColor,
@@ -371,6 +373,7 @@ function fakePi(): { pi: ExtensionAPI; captured: Captured } {
     // registerSkyr also registers the web tools and subagent; these tests read only voice's part
     registerTool: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
   };
@@ -399,6 +402,7 @@ export function registeredVoice(
     bar: o.bar ?? createBar(() => false),
     mode: o.mode,
     ownFrames: () => loaderIndicator(testPaint(o.mode)).frames ?? [],
+    parked: () => false,
   });
   wireVoice(pi, host, { fetch: signIn, ...o });
   // Pi runs the chrome's mount and then voice's handler, each awaited; one fake handler composes them
@@ -419,4 +423,18 @@ export function registeredSkyr(): Captured {
   const { pi, captured } = fakePi();
   registerSkyr(pi);
   return captured;
+}
+
+/** Presses `key` as Pi does: the shortcut an extension registered, run with a context of `mode`. */
+export function press(
+  { session }: { session: AgentSession },
+  key: KeyId,
+  mode: "tui" | "rpc" | "print" = "tui",
+): void {
+  const runner = session.extensionRunner;
+  const shortcut = runner
+    .getShortcuts(keybindings().getEffectiveConfig())
+    .get(key);
+  if (!shortcut) throw new Error(`nothing is registered on ${key}`);
+  void shortcut.handler({ ...runner.createContext(), mode });
 }

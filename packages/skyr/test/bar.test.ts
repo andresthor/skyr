@@ -1,7 +1,6 @@
 // The bar above the editor: a component Pi mounts once per session, empty at rest, repainting
 // itself while anything runs so a clock in its pulse moves.
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { KeyId } from "@earendil-works/pi-tui";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { type BarRow, createBar } from "../src/chrome/bar.js";
 import {
@@ -19,7 +18,7 @@ import {
   widgetHost,
 } from "./session.js";
 import { piScreen } from "./ui.js";
-import { keybindings } from "./voice.js";
+import { keybindings, press } from "./voice.js";
 
 const BAR = "skyr.bar";
 
@@ -303,20 +302,6 @@ test("a host whose repaint throws costs the store change nothing", async () => {
   ).toHaveLength(1);
 });
 
-/** Presses `key` as Pi does: the shortcut an extension registered, run with a context of `mode`. */
-function press(
-  parent: Parent,
-  key: KeyId,
-  mode: "tui" | "rpc" | "print" = "tui",
-): void {
-  const runner = parent.session.extensionRunner;
-  const shortcut = runner
-    .getShortcuts(keybindings().getEffectiveConfig())
-    .get(key);
-  if (!shortcut) throw new Error(`nothing is registered on ${key}`);
-  void shortcut.handler({ ...runner.createContext(), mode });
-}
-
 /**
  * The ascii tier shows which tab is open as `[AGENTS n]` or `[SHELLS n]`, so a test can read it
  * without colour.
@@ -355,12 +340,29 @@ test("alt+a opens the bar on AGENTS and closes it; alt+s opens it on the other t
 
   press(parent, "alt+s");
   expect(bar().tab).toBe("SHELLS");
-  expect(bar().lines[1]).toContain("nothing running");
+  expect(bar().lines[1]).toContain("no background shells");
   press(parent, "alt+s");
   expect(bar().tab).toBe("AGENTS");
 
   held.release();
   await run;
+});
+
+test("alt+a opens the tab that has something in it, and the last one when both or neither have", () => {
+  const { bar, set, host } = standalone();
+  const opensOn = () => {
+    bar.toggle();
+    const header = host.mounted(BAR)?.render(100)[0] ?? "";
+    bar.toggle();
+    return /\[(AGENTS|SHELLS)/.exec(header)?.[1];
+  };
+  expect(opensOn()).toBe("AGENTS");
+  set("shells", [rowOf("s1")]);
+  expect(opensOn()).toBe("SHELLS");
+  set("agents", [rowOf("a1")]);
+  expect(opensOn()).toBe("SHELLS");
+  set("shells", []);
+  expect(opensOn()).toBe("AGENTS");
 });
 
 test("two alt+a in one tick end closed", async () => {
@@ -383,7 +385,12 @@ test("the shortcuts claim keys Pi leaves unbound", async () => {
   const runner = parent.session.extensionRunner;
   const shortcuts = runner.getShortcuts(keybindings().getEffectiveConfig());
 
-  expect([...shortcuts.keys()].sort()).toEqual(["alt+a", "alt+s"]);
+  expect([...shortcuts.keys()].sort()).toEqual([
+    "alt+a",
+    "alt+p",
+    "alt+s",
+    "alt+w",
+  ]);
   expect(runner.getShortcutDiagnostics()).toEqual([]);
 });
 
@@ -828,6 +835,8 @@ function standalone(terminalRows = 40) {
     vi.unstubAllEnvs();
   });
   const bar = createBar(() => false);
+  // A live row left behind keeps the shared clock ticking into the next test
+  onTestFinished(() => bar.stop());
   const host = widgetHost();
   const sources = {
     agents: {

@@ -3,6 +3,7 @@
  * Strings are sanitized but not cut to a width; the caller fits them to its surface.
  */
 import type { BarRow } from "../chrome/bar.js";
+import { MOVED_WHY, type MovedBy } from "../front.js";
 import { glyphsOf, type Mark, tierOf } from "../ui/caps.js";
 import { formatDuration, formatElapsed } from "../ui/format.js";
 import type { Fact } from "../ui/record.js";
@@ -68,7 +69,7 @@ export function listingLines(
  */
 function endOf(
   job: ShellSnapshot,
-  moved: boolean,
+  moved: MovedBy | "limit" | undefined,
 ): { mark: Mark; why: string; exit?: string } {
   const exit = job.exitCode === undefined ? undefined : `exit ${job.exitCode}`;
   if (job.lingering) return { mark: "mixed", why: "lingering", exit };
@@ -76,7 +77,12 @@ function endOf(
     case "running":
       return {
         mark: "running",
-        why: moved ? "moved to the background" : "still running",
+        why:
+          moved === undefined
+            ? "still running"
+            : moved === "limit"
+              ? "moved to the background"
+              : MOVED_WHY[moved],
       };
     case "done":
       return { mark: "done", why: exit ?? "exited" };
@@ -85,14 +91,12 @@ function endOf(
     case "aborted":
       return {
         mark: "stopped",
-        why: `stopped by ${
-          {
-            user: "you",
-            agent: "the agent",
-            session: "the session ending",
-            pi: "Pi ending",
-          }[job.stopReason ?? "agent"]
-        }`,
+        why: {
+          user: "stopped by you",
+          agent: "stopped by the agent",
+          session: "ended with the session",
+          pi: "ended with Pi",
+        }[job.stopReason ?? "agent"],
       };
     case "unknown":
       return { mark: "mixed", why: "exit status lost" };
@@ -109,8 +113,16 @@ export function shellRow(
   {
     verb,
     expanded,
-    moved = false,
-  }: { verb: "bash" | "stop"; expanded: boolean; moved?: boolean },
+    moved,
+    delivered = true,
+  }: {
+    verb: "bash" | "stop";
+    expanded: boolean;
+    /** On the record of the call that became this job: what moved it. */
+    moved?: MovedBy | "limit";
+    /** Whether an ended job's record says that its end was delivered. */
+    delivered?: boolean;
+  },
 ): Row {
   const { mark, why, exit } = endOf(job, moved);
   const ended = mark !== "running";
@@ -129,7 +141,7 @@ export function shellRow(
   const facts: Fact[] =
     verb === "bash"
       ? [
-          ...(ended
+          ...(ended && delivered
             ? [
                 {
                   text: `${from} delivered`,

@@ -1,5 +1,5 @@
 // The footer's lines, drawn from plain facts: they fit every pane in every tier.
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { expect, test } from "vitest";
 import {
   type FooterFacts,
@@ -80,6 +80,20 @@ test("the ascii tier draws no escape and no non-ASCII character", () => {
       width,
     ))
       expect(line).toMatch(/^[\x20-\x7e]*$/);
+});
+
+test("a session with no tokens yet has no empty group between its separators", () => {
+  const fresh = {
+    ...facts,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  for (const mode of TIERS)
+    expect(
+      stripTerminalSequences(where(fresh, 200, mode)).split(/ [·|] /),
+    ).not.toContain("");
+  expect(stripTerminalSequences(where(fresh))).toMatch(
+    /my session · anthropic/,
+  );
 });
 
 test("the statuses line is absent when there are none", () => {

@@ -75,6 +75,7 @@ function registered(): ToolDefinition & { message: MessageRenderer } {
     registerTool: (tool: ToolDefinition) => tools.push(tool),
     registerCommand: () => {},
     registerShortcut: () => {},
+    registerEntryRenderer: () => {},
     registerMessageRenderer: (type: string, renderer: MessageRenderer) =>
       renderers.set(type, renderer),
     registerToolRenderer: () => {},
@@ -419,6 +420,24 @@ test("a finished call of several tasks leads with their outcomes, then draws a r
     ['├ • "look"', "abcdef01"],
     ['└ • scout "look"', "abcdef01"],
   ]);
+  // A later skyr's reason reads as none
+  expect(
+    cells(rows([started, { ...started, movedBy: "unheard of" }])[0]).at(-1),
+  ).toBe("answers arrive here");
+  // A call the user freed: what it had, beside what moved
+  const [movedHead, ...movedLanes] = rows([
+    ended,
+    { ...started, movedBy: "typed" },
+  ]);
+  expect(cells(movedHead)).toEqual([
+    "• agent &",
+    "2 lanes",
+    "moved: you wrote · answers arrive here",
+  ]);
+  expect(movedLanes.map(cells)).toEqual([
+    ['├ ✓ "look"', "1 turn · 2 tools · 2k tok · 3.0s", "abcdef01"],
+    ['└ • "look"', "abcdef01"],
+  ]);
 });
 
 test("a lane's explaining reason survives its tokens and time as the pane narrows, and no lane draws a number", () => {
@@ -503,6 +522,7 @@ test("a block counts a call of several tasks as that many agents", async () => {
     registerCommand: () => {},
     registerShortcut: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
     on: (event: string, handler: (event: unknown) => void) =>

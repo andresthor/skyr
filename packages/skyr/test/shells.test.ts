@@ -32,6 +32,8 @@ import {
 import { gated, gateFile } from "./shells-jobs.js";
 import {
   NO_BAR,
+  NO_FRONT,
+  NO_NOTICE,
   nestTool,
   recordingBar,
   shellRuntime,
@@ -160,6 +162,8 @@ async function sessionStart(
     "self" in o ? o.self : "owner-token",
     NO_BAR,
     o.steps ?? new Steps(() => false),
+    NO_NOTICE,
+    NO_FRONT,
   );
   const ctx = {
     mode: "tui",
@@ -670,6 +674,8 @@ async function shellMessageRenderer(): Promise<MessageRenderer> {
     "owner-token",
     NO_BAR,
     new Steps(() => false),
+    NO_NOTICE,
+    NO_FRONT,
   );
   if (!draw) throw new Error("skyr registered no renderer for skyr.shell");
   return draw;

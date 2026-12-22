@@ -1,7 +1,7 @@
 /**
  * skyr serves `bash` in place of Pi's, built from Pi's own definition so a call behaves as
- * Pi's does, plus one thing: a call still running at the limit keeps running as a background
- * job, and `bash_stop` ends one.
+ * Pi's does, plus one thing: a call still running at the limit, or when the user writes, keeps
+ * running as a background job, and `bash_stop` ends one.
  *
  * It registers in `session_start`, after every extension has loaded, and only when Pi's own
  * `bash` is the one in effect: Pi lets the first registration of a name win and never lets a
@@ -18,7 +18,9 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { BarHandle } from "../chrome/bar.js";
+import { type Front, isMovedBy, type MovedBy } from "../front.js";
 import type { PiModule } from "../pi.js";
+import type { StartNotice } from "../start-notice.js";
 import { publishTasks, type TaskRef } from "../tengi.js";
 import { canDraw } from "../ui/caps.js";
 import {
@@ -32,6 +34,7 @@ import {
 import type { Steps } from "../ui/steps.js";
 import { sanitize } from "../ui/text.js";
 import { Moved, movingOperations } from "./exec.js";
+import { writesGitHistory } from "./git.js";
 import { identify } from "./job.js";
 import { createShellSession, snapshotOf, stopHandedOver } from "./session.js";
 import {
@@ -95,6 +98,8 @@ const TASK_SOURCE = "skyr/shells";
 const PREVIEW_LINES = 12;
 const DEFAULT_LIMIT_MS = 120_000;
 const DEFAULT_GRACE_MS = 5_000;
+/** A command this young is likely to end by itself before a message behind it matters. */
+const DEFAULT_FREE_AFTER_MS = 3_000;
 
 const BackgroundParam = Type.Optional(
   Type.Boolean({
@@ -113,6 +118,8 @@ export interface ShellsDeps {
   limitMs?: number;
   /** Milliseconds between SIGTERM and SIGKILL when a job is stopped. */
   graceMs?: number;
+  /** Milliseconds a call runs before a message the user typed moves it. */
+  freeAfterMs?: number;
   identify?: typeof identify;
 }
 
@@ -134,12 +141,12 @@ function stopRow({
   return shellRow(settled.details, { verb: "stop", expanded });
 }
 
-type Route = "plain" | "move" | "start";
+type Route = "plain" | "stay" | "move" | "start";
 
 /**
- * How a call runs. A nested call (`toolCallId` has a `/`) and a call whose `timeout` ends it
- * within the limit are Pi's own; `background` starts a job at once; every other call moves at
- * the limit, and a longer `timeout` is then the job's deadline. Throws for a nested
+ * How a call runs. A nested call (`toolCallId` has a `/`) is Pi's own; `background` starts a job
+ * at once; every other call moves at the limit, unless its `timeout` ends it within the limit:
+ * then only the user moves it. Once moved, a `timeout` is the job's deadline. Throws for a nested
  * `background` call, which has no result to carry a job.
  * @internal
  */
@@ -160,8 +167,28 @@ export function routeOf(
   }
   if (call.background) return "start";
   if (call.timeout !== undefined && call.timeout <= limitMs / 1000)
-    return "plain";
+    return "stay";
   return "move";
+}
+
+const LATER =
+  "You will be told automatically when it ends: do not sleep, poll or re-read the log to wait.";
+const CARRY_ON =
+  "Keep working on anything that does not depend on it; if nothing does, end your turn.";
+
+/** What the model reads of its call that became a job. */
+function movedText({ job, tail, by }: Moved, limitMs: number): string {
+  const log = join(job.dir, "out.log");
+  const ran = `${Math.round((Date.now() - job.startedAt) / 1000)} s`;
+  const as = `as job ${job.id} in ${job.cwd}`;
+  const stop = `Stop it with bash_stop {"id":"${job.id}"}.`;
+  const text = {
+    start: `Started in the background: moved to the background ${as}. Output goes to ${log}; programs may buffer output, so an empty log may only mean nothing was flushed. ${LATER} ${stop}`,
+    limit: `Still running after ${limitMs / 1000} s; moved to the background ${as}. Full log: ${log}. ${LATER} ${CARRY_ON} ${stop}`,
+    typed: `The user wrote to you while this ran, so after ${ran} it moved to the background, still running, ${as}. Full log: ${log}. Answer the user's message now. ${LATER} ${stop}`,
+    key: `The user moved this to the background after ${ran}, still running, ${as}. Full log: ${log}. ${LATER} ${CARRY_ON} ${stop}`,
+  }[by];
+  return tail.trim() ? `${tail.trimEnd()}\n\n${text}` : text;
 }
 
 /**
@@ -174,8 +201,10 @@ export function registerShells(
   self: string | undefined,
   bar: BarHandle,
   steps: Steps,
+  startNotice: StartNotice,
+  front: Front,
 ): void {
-  wireShells(pi, piModule, self, bar, steps);
+  wireShells(pi, piModule, self, bar, steps, startNotice, front);
 }
 
 /**
@@ -188,10 +217,13 @@ export function wireShells(
   self: string | undefined,
   bar: BarHandle,
   steps: Steps,
+  startNotice: StartNotice,
+  front: Front,
   deps: ShellsDeps = {},
 ): void {
   const limitMs = deps.limitMs ?? DEFAULT_LIMIT_MS;
   const graceMs = deps.graceMs ?? DEFAULT_GRACE_MS;
+  const freeAfterMs = deps.freeAfterMs ?? DEFAULT_FREE_AFTER_MS;
   // Bumped at every session start and shutdown: a call that began in an earlier one never moves.
   let generation = 0;
   let serving = false;
@@ -313,7 +345,9 @@ export function wireShells(
       reload: event.reason === "reload",
       graceMs,
       pi: piModule,
-      send: (text, jobs, how) =>
+      send: (text, jobs, { triggerTurn }) => {
+        const how = { triggerTurn: triggerTurn && !front.stopped() };
+        if (startNotice.add({ text, details: jobs, ...how })) return;
         pi.sendMessage(
           {
             customType: MESSAGE_TYPE,
@@ -322,7 +356,8 @@ export function wireShells(
             details: jobs,
           },
           how,
-        ),
+        );
+      },
       isIdle: () => ctx.isIdle(),
     });
     session = own;
@@ -349,7 +384,7 @@ export function wireShells(
 
     pi.registerTool({
       ...base,
-      description: `${base.description} A call still running after ${limitMs / 1000} s keeps running as a background job, and you are told when it ends; for anything you expect to run long, set \`background: true\`.`,
+      description: `${base.description} A call still running after ${limitMs / 1000} s, or when the user writes to you meanwhile, keeps running as a background job, and you are told when it ends; for anything you expect to run long, set \`background: true\`.`,
       parameters: Type.Object({
         ...base.parameters.properties,
         background: BackgroundParam,
@@ -368,7 +403,11 @@ export function wireShells(
           route !== "plain"
             ? movingOperations({
                 ops: piModule.createLocalBashOperations({ shellPath }),
-                limitMs,
+                limitMs: route === "stay" ? undefined : limitMs,
+                hold: (move) =>
+                  writesGitHistory(params.command)
+                    ? () => {}
+                    : front.hold(move, freeAfterMs),
                 root,
                 sessionId,
                 command: params.command,
@@ -386,28 +425,21 @@ export function wireShells(
             .execute(id, params, signal, onUpdate, callCtx);
         } catch (error: unknown) {
           if (!(error instanceof Moved)) throw error;
-          const { job, tail, immediate } = error;
-          const log = join(job.dir, "out.log");
-          const moved = immediate
-            ? `Started in the background: moved to the background as job ${job.id} in ${job.cwd}. Output goes to ${log}; programs may buffer output, so an empty log may only mean nothing was flushed. You will be told automatically when it ends: do not sleep, poll or re-read the log to wait. Stop it with bash_stop {"id":"${job.id}"}.`
-            : `Still running after ${limitMs / 1000} s; moved to the background as job ${job.id} in ${job.cwd}. Full log: ${log}. You will be told automatically when it ends: do not sleep, poll or re-read the log to wait. Keep working on anything that does not depend on it; if nothing does, end your turn. Stop it with bash_stop {"id":"${job.id}"}.`;
+          const { job, by } = error;
           // No structuredContent although outputSchema is inherited: codemode's calls come through
           // ctx.executeTool with nested ids, which never move, so it never sees this result.
           // Pi's bash details keys are all optional, so this still reads as a bash result's details.
           const details: BashToolDetails & {
             job: ShellSnapshot;
+            movedBy?: MovedBy;
             "tengi:task": TaskRef;
           } = {
             job: snapshotOf(job),
+            ...(isMovedBy(by) ? { movedBy: by } : {}),
             "tengi:task": { source: TASK_SOURCE, id: job.id },
           };
           return {
-            content: [
-              {
-                type: "text",
-                text: tail.trim() ? `${tail.trimEnd()}\n\n${moved}` : moved,
-              },
-            ],
+            content: [{ type: "text", text: movedText(error, limitMs) }],
             details,
           };
         }
@@ -435,7 +467,7 @@ export function wireShells(
       ...toolRenderers<Static<typeof StopParams>>(stopRow, undefined, steps),
     });
     activateBashStop();
-    await own.start();
+    if (!(await own.start()).running) startNotice.nothingRuns("shells");
     // A closing session never publishes its stops, so this clears what /new or /resume left listed
     publish();
   });

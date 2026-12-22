@@ -5,7 +5,6 @@
  * host over RPC (tengi) or a print run has no one to approve what arrives.
  */
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
 import type {
   ExtensionAPI,
   ExtensionContext,
@@ -48,6 +47,7 @@ import {
 } from "./inbox.js";
 import {
   type Frame,
+  folderName,
   INBOUND,
   type Inbound,
   isInbound,
@@ -134,7 +134,13 @@ interface Active {
 
 /** Someone `send_peer` can address: a Pi session's record or a Claude Code session. */
 type Target =
-  | { kind: "pi"; name: string; sessionId: string; record: PeerRecord }
+  | {
+      kind: "pi";
+      name: string;
+      sessionId: string;
+      cwd: string;
+      record: PeerRecord;
+    }
   | {
       kind: "claude";
       name: string;
@@ -145,10 +151,7 @@ type Target =
 
 /** The name a session goes by: its Pi name, else its folder and the end of its id. */
 const nameOf = (name: string | undefined, cwd: string, sessionId: string) =>
-  oneLine(
-    name?.trim() || `${basename(cwd) || "pi"}-${sessionId.slice(-4)}`,
-    60,
-  );
+  oneLine(name?.trim() || folderName(cwd, sessionId), 60);
 
 /** The newest inbound policy the active branch records; `hold` when it records none. */
 function inboundOf(ctx: ExtensionContext): Inbound {
@@ -185,6 +188,7 @@ const piTarget = (record: PeerRecord): Target => ({
   kind: "pi",
   name: record.name,
   sessionId: record.sessionId,
+  cwd: record.cwd,
   record,
 });
 

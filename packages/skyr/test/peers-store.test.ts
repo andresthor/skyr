@@ -17,6 +17,7 @@ import { afterEach, expect, test } from "vitest";
 import {
   type Frame,
   livePeers,
+  matchPeers,
   move,
   openRoot,
   type PeerRecord,
@@ -205,4 +206,22 @@ test("a root other users can write to is refused, not repaired", () => {
   const root = openRoot(agentDir);
   chmodSync(root, 0o770);
   expect(() => openRoot(agentDir)).toThrow(/can be written by other users/);
+});
+
+test("a session named later still answers to its folder name, but only itself, and never before a given name", () => {
+  const named = {
+    name: "Fix the parser",
+    sessionId: "aaaa1111",
+    cwd: "/w/app",
+  };
+  const sameFolder = { name: "other", sessionId: "bbbb2222", cwd: "/w/app" };
+  const sameEnd = { name: "third", sessionId: "cccc1111", cwd: "/w/lib" };
+  const peers = [named, sameFolder, sameEnd];
+  expect(matchPeers(peers, "app-1111")).toEqual([named]);
+  expect(matchPeers(peers, "app-3333")).toEqual([]);
+  const taker = { name: "app-1111", sessionId: "dddd4444", cwd: "/w/x" };
+  expect(matchPeers([...peers, taker], "app-1111")).toEqual([taker]);
+  // Two that share both are ambiguous, for the caller to refuse
+  const twin = { name: "twin", sessionId: "eeee1111", cwd: "/v/app" };
+  expect(matchPeers([...peers, twin], "app-1111")).toEqual([named, twin]);
 });

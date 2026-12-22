@@ -41,15 +41,18 @@ import { createWatcher, type JobEnd } from "./watch.js";
 const COMMAND_CHARS = 200;
 /** How long a stop waits for the continuation to record the exit it caused. */
 const EXIT_WAIT_MS = 1_000;
+/** How long a start waits for a gone Pi's survivors, which mostly end at once on SIGTERM. */
+const SURVIVOR_WAIT_MS = 1_000;
 
 export interface ShellSession {
   /**
    * Sweeps the job root, then arms the watcher. The sweep takes on this Pi's jobs handed over by
-   * a `/reload`, starts stopping the survivors of a Pi that is gone without waiting for them, and
-   * queues the ends of this session's jobs that were never told. A dir with no owner record is
-   * skipped.
+   * a `/reload`, stops the survivors of a Pi that is gone, waiting `SURVIVOR_WAIT_MS` at most, and
+   * tells the ends of this session's jobs that were never told, in one `send` before it returns.
+   * A survivor that outlasts the wait is told later. A dir with no owner record is
+   * skipped. `running` says whether a job of this session may still run.
    */
-  start(): Promise<void>;
+  start(): Promise<{ running: boolean }>;
   /**
    * Stops every running job (SIGTERM, then SIGKILL after `graceMs`) and everything that polls
    * or retries, and waits for the sweep's stop of survivors. With `handOver`, for a `/reload`,
@@ -206,6 +209,10 @@ export function createShellSession(o: {
   let pending: Pending[] = [];
   /** The sweep's stop of a gone Pi's survivors, still under way or over. */
   let stopping: Promise<void> = Promise.resolve();
+  /** `start` sends what the sweep found itself, so all of it is one message. */
+  let starting = false;
+  /** The sweep left processes of a job of this session running, or could not tell that they ended. */
+  let leftRunning = false;
 
   /** Never throws: it runs from the watcher's timer and from promise continuations. */
   const complain = (error: unknown) => logError(o.root, "shells", error);
@@ -475,11 +482,15 @@ export function createShellSession(o: {
       here || (await identify(owner.pid))?.token === owner.token;
     if (!ended && groupAlive(record.pgid)) {
       // Another live Pi's job, or this Pi's under another session
-      return (await ownerAlive()) ? undefined : record;
-    }
-    if (!ended && here && (await readOutcome(dir)).status === "unknown")
-      // This Pi's continuation may still be writing the exit
+      if (!(await ownerAlive())) return record;
+      if (mine) leftRunning = true;
       return;
+    }
+    if (!ended && here && (await readOutcome(dir)).status === "unknown") {
+      // This Pi's continuation may still be writing the exit
+      if (mine) leftRunning = true;
+      return;
+    }
     await markEnded(dir).catch(complain);
     if (mine) await tellUndelivered(record, { ownerAlive });
   }
@@ -492,10 +503,12 @@ export function createShellSession(o: {
     const mine = record.sessionId === o.sessionId;
     if (result?.skipped && groupAlive(record.pgid)) {
       // Not marked ended: the group is not known to be the job's, so it may still be running
-      if (mine)
+      if (mine) {
+        leftRunning = true;
         await tellUndelivered(record, {
           head: `its owner is gone and processes remain in its process group ${record.pgid}, which could not be confirmed as the job's, so they were not signalled; tell the user, and do not signal them yourself (they can check ps -g ${record.pgid})`,
         });
+      }
       return;
     }
     await markEnded(record.dir).catch(complain);
@@ -510,12 +523,14 @@ export function createShellSession(o: {
         const survivor = await inspect(dir);
         if (survivor) survivors.push(survivor);
       } catch (error: unknown) {
+        // Unread, the job may be this session's and running
+        leftRunning = true;
         complain(error);
       }
     }
     // A session closed during the inspect has no stop left to wait for this one
     if (survivors.length === 0 || closed) return;
-    // Not awaited: Pi waits for session_start, and a survivor may ignore SIGTERM for the grace
+    // Not awaited here: Pi waits for session_start, and a survivor may ignore SIGTERM for the grace
     stopping = stopSurvivors(survivors).catch(complain);
   }
 
@@ -529,24 +544,44 @@ export function createShellSession(o: {
     );
     for (const [i, record] of survivors.entries()) {
       // After a failed stop, a group still alive is left to the next sweep, not marked ended
-      if (!results && groupAlive(record.pgid)) continue;
+      if (!results && groupAlive(record.pgid)) {
+        if (record.sessionId === o.sessionId) leftRunning = true;
+        continue;
+      }
       await afterStop(record, results?.[i]).catch(complain);
     }
-    if (!closed && pending.length > 0) {
+    if (!closed && !starting && pending.length > 0) {
       wake();
       flushIfIdle();
     }
   }
 
+  /** Whether the sweep's survivors were all dealt with inside `SURVIVOR_WAIT_MS`. */
+  async function survivorsStopped(): Promise<boolean> {
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const over = await Promise.race([
+      stopping.then(() => true),
+      new Promise<false>((resolve) => {
+        giveUp = setTimeout(() => resolve(false), SURVIVOR_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(giveUp);
+    return over;
+  }
+
   return {
     async start() {
+      starting = true;
       await sweep();
-      if (closed) return;
+      const over = await survivorsStopped();
+      starting = false;
+      if (closed) return { running: false };
       watcher.start();
-      if (pending.length > 0) {
-        wake();
-        flushIfIdle();
-      }
+      if (idle()) await flush().catch(complain);
+      if (pending.length > 0) wake();
+      return {
+        running: !over || leftRunning || store.jobs().some(active),
+      };
     },
     rollCall() {
       const running = store.jobs().filter(active);

@@ -19,6 +19,7 @@ import type {
 import { type Static, Type } from "typebox";
 import type { BarHandle } from "../chrome/bar.js";
 import type { PiModule } from "../pi.js";
+import type { StartNotice } from "../start-notice.js";
 import { publishTasks, type TaskRef } from "../tengi.js";
 import { canDraw } from "../ui/caps.js";
 import {
@@ -174,8 +175,9 @@ export function registerShells(
   self: string | undefined,
   bar: BarHandle,
   steps: Steps,
+  startNotice: StartNotice,
 ): void {
-  wireShells(pi, piModule, self, bar, steps);
+  wireShells(pi, piModule, self, bar, steps, startNotice);
 }
 
 /**
@@ -188,6 +190,7 @@ export function wireShells(
   self: string | undefined,
   bar: BarHandle,
   steps: Steps,
+  startNotice: StartNotice,
   deps: ShellsDeps = {},
 ): void {
   const limitMs = deps.limitMs ?? DEFAULT_LIMIT_MS;
@@ -313,7 +316,8 @@ export function wireShells(
       reload: event.reason === "reload",
       graceMs,
       pi: piModule,
-      send: (text, jobs, how) =>
+      send: (text, jobs, how) => {
+        if (startNotice.add({ text, details: jobs, ...how })) return;
         pi.sendMessage(
           {
             customType: MESSAGE_TYPE,
@@ -322,7 +326,8 @@ export function wireShells(
             details: jobs,
           },
           how,
-        ),
+        );
+      },
       isIdle: () => ctx.isIdle(),
     });
     session = own;
@@ -435,7 +440,7 @@ export function wireShells(
       ...toolRenderers<Static<typeof StopParams>>(stopRow, undefined, steps),
     });
     activateBashStop();
-    await own.start();
+    if (!(await own.start()).running) startNotice.nothingRuns("shells");
     // A closing session never publishes its stops, so this clears what /new or /resume left listed
     publish();
   });

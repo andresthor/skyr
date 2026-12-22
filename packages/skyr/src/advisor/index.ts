@@ -20,6 +20,7 @@ import {
   failedRow,
   plainRow,
   type Row,
+  type Settled,
   type ToolView,
   toolRenderers,
 } from "../ui/row.js";
@@ -77,6 +78,20 @@ function isAdvice(details: unknown): details is AdvisorDetails {
   );
 }
 
+/** What a failure's message ends in, for the model alone: the row shows the message without it. */
+const NEXT_STEP = {
+  goOn: "; continue without the review",
+  tellUser:
+    "; continue on your own judgement and tell the user the advisor was unavailable",
+  leaveIt: "; do not call advisor again unless the user asks",
+} as const;
+
+const forUser = (content: Settled["content"]): Settled["content"] =>
+  content.map((c) => {
+    const step = Object.values(NEXT_STEP).find((end) => c.text?.endsWith(end));
+    return step ? { ...c, text: c.text?.slice(0, -step.length) } : c;
+  });
+
 /** The ledger record of a review: whose advice, what it cost, and the advice itself once expanded. */
 function adviceRow({
   settled,
@@ -84,7 +99,12 @@ function adviceRow({
 }: ToolView<Record<string, never>>): Row {
   const head = { verb: "advise", subject: [""], subjectKind: "text" } as const;
   if (!settled) return { head: { ...head, mark: "running", facts: [] } };
-  if (settled.isError) return failedRow(head, settled, "advisor");
+  if (settled.isError)
+    return failedRow(
+      head,
+      { ...settled, content: forUser(settled.content) },
+      "advisor",
+    );
   const d = settled.details;
   if (!isAdvice(d)) return plainRow(head, settled, "advisor");
   const duration = durationFact(settled);
@@ -131,11 +151,11 @@ function adviceResult(reply: Reply, spec: string) {
   });
   if (reply.stopReason === "error")
     return failed(
-      `advisor: ${spec} failed: ${oneLine(reply.errorMessage ?? "no error message", ERROR_CHARS)}. No review was received; continue on your own judgement and tell the user the advisor was unavailable`,
+      `advisor: ${spec} failed: ${oneLine(reply.errorMessage ?? "no error message", ERROR_CHARS)}. No review was received${NEXT_STEP.tellUser}`,
     );
   if (reply.stopReason === "aborted")
     return failed(
-      "advisor: the review was interrupted before it finished, so there is no advice; do not call advisor again unless the user asks",
+      `advisor: the review was interrupted before it finished, so there is no advice${NEXT_STEP.leaveIt}`,
     );
   const advice = stripInvisible(
     reply.content
@@ -146,8 +166,8 @@ function adviceResult(reply: Reply, spec: string) {
   if (!advice)
     return failed(
       reply.stopReason === "length"
-        ? `advisor: ${spec} used its whole output limit on reasoning and wrote no advice; continue without the review`
-        : `advisor: ${spec} returned no advice (stop reason: ${reply.stopReason}); continue without the review`,
+        ? `advisor: ${spec} used its whole output limit on reasoning and wrote no advice${NEXT_STEP.goOn}`
+        : `advisor: ${spec} returned no advice (stop reason: ${reply.stopReason})${NEXT_STEP.goOn}`,
     );
   const text =
     reply.stopReason === "length"
@@ -229,7 +249,7 @@ export function registerAdvisor(pi: ExtensionAPI, steps: Steps): void {
               ? `${resolved.spec} is not a known model`
               : `${resolved.spec} has no credentials`;
         throw new Error(
-          `advisor: no usable advisor model (${cause}); continue without the review`,
+          `advisor: no usable advisor model (${cause})${NEXT_STEP.goOn}`,
         );
       }
       const { model, spec } = resolved;
@@ -241,7 +261,7 @@ export function registerAdvisor(pi: ExtensionAPI, steps: Steps): void {
       );
       if ("needed" in context)
         throw new Error(
-          `advisor: the session does not fit ${spec}'s context window even after cutting (about ${context.needed} tokens, ${context.available} available); continue without the review`,
+          `advisor: the session does not fit ${spec}'s context window even after cutting (about ${context.needed} tokens, ${context.available} available)${NEXT_STEP.goOn}`,
         );
       const reply = await ctx.modelRegistry
         .streamSimple(model, context, {

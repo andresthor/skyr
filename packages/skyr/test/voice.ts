@@ -371,6 +371,7 @@ function fakePi(): { pi: ExtensionAPI; captured: Captured } {
     // registerSkyr also registers the web tools and subagent; these tests read only voice's part
     registerTool: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
   };

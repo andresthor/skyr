@@ -699,6 +699,29 @@ describe("the row", () => {
     expect(rail).toBe("   │ try later");
   });
 
+  test("a failed review's row leaves out what its message tells the model to do", async () => {
+    const host = await hostFor();
+    for (const [text, reason] of [
+      [
+        "advisor: the review was interrupted before it finished, so there is no advice; do not call advisor again unless the user asks",
+        "the review was interrupted before it finished, so there is no advice",
+      ],
+      [
+        "advisor: faux/faux-2 failed: 429; slow down. No review was received; continue on your own judgement and tell the user the advisor was unavailable",
+        "faux/faux-2 failed: 429; slow down. No review was received",
+      ],
+      [
+        "advisor: no usable advisor model (skyr.json: advisor.model is unset); continue without the review",
+        "no usable advisor model (skyr.json: advisor.model is unset)",
+      ],
+    ] as const) {
+      host.update({ content: [{ type: "text", text }], isError: true });
+      expect(shown(host.lines(200)).join("\n").trimEnd().endsWith(reason)).toBe(
+        true,
+      );
+    }
+  });
+
   test("details of another shape draw a plain record, not an error", async () => {
     const host = await hostFor();
     for (const details of [undefined, {}, { model: "faux/faux-2" }]) {

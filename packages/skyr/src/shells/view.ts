@@ -85,14 +85,12 @@ function endOf(
     case "aborted":
       return {
         mark: "stopped",
-        why: `stopped by ${
-          {
-            user: "you",
-            agent: "the agent",
-            session: "the session ending",
-            pi: "Pi ending",
-          }[job.stopReason ?? "agent"]
-        }`,
+        why: {
+          user: "stopped by you",
+          agent: "stopped by the agent",
+          session: "ended with the session",
+          pi: "ended with Pi",
+        }[job.stopReason ?? "agent"],
       };
     case "unknown":
       return { mark: "mixed", why: "exit status lost" };
@@ -110,7 +108,14 @@ export function shellRow(
     verb,
     expanded,
     moved = false,
-  }: { verb: "bash" | "stop"; expanded: boolean; moved?: boolean },
+    delivered = true,
+  }: {
+    verb: "bash" | "stop";
+    expanded: boolean;
+    moved?: boolean;
+    /** Whether an ended job's record says that its end was delivered. */
+    delivered?: boolean;
+  },
 ): Row {
   const { mark, why, exit } = endOf(job, moved);
   const ended = mark !== "running";
@@ -129,7 +134,7 @@ export function shellRow(
   const facts: Fact[] =
     verb === "bash"
       ? [
-          ...(ended
+          ...(ended && delivered
             ? [
                 {
                   text: `${from} delivered`,

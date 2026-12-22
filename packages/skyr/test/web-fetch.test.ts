@@ -325,7 +325,8 @@ describe("webFetch", () => {
   });
 
   test("a page both capped and cut reports both, and does not claim completeness", async () => {
-    const para = "<p>sentence of filler text for the converter</p>";
+    // Few, long paragraphs: the converter's time grows faster than their number
+    const para = `<p>${"sentence of filler text ".repeat(40)}</p>`;
     const { deps } = stubFetch(() =>
       html(para.repeat(Math.ceil(1_200_000 / para.length))),
     );
@@ -425,6 +426,7 @@ function registered(): Captured {
     registerCommand: () => {},
     registerShortcut: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
     on: () => {},

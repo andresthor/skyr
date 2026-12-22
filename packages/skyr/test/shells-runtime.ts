@@ -29,6 +29,7 @@ import { registerSkyr } from "../src/index.js";
 import { loadPi } from "../src/pi.js";
 import { type ShellsDeps, wireShells } from "../src/shells/index.js";
 import { identify } from "../src/shells/job.js";
+import type { StartNotice } from "../src/start-notice.js";
 import { registerWebFetch } from "../src/tools/web-fetch.js";
 import { Steps } from "../src/ui/steps.js";
 import { textOf, widgetHost } from "./session.js";
@@ -38,6 +39,12 @@ export const NO_BAR: BarHandle = {
   attach: () => () => {},
   open: () => undefined,
   slotTarget: () => undefined,
+};
+
+/** No start notice to join: every message is sent on its own. */
+export const NO_NOTICE: StartNotice = {
+  add: () => false,
+  nothingRuns: () => {},
 };
 
 /** A bar that keeps the sources attached to it and the tabs it was opened on. */
@@ -87,6 +94,7 @@ export function shellsWith(
       (await identify(process.pid))?.token,
       bar,
       new Steps(() => false),
+      NO_NOTICE,
       deps,
     );
   };

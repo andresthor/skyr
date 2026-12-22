@@ -10,6 +10,7 @@ import type { BarHandle } from "../chrome/bar.js";
 import { failureLine } from "../chrome/bar-view.js";
 import { isRecord } from "../guards.js";
 import { loadPi } from "../pi.js";
+import type { StartNotice } from "../start-notice.js";
 import { publishTasks } from "../tengi.js";
 import { canDraw } from "../ui/caps.js";
 import { plural } from "../ui/format.js";
@@ -252,6 +253,7 @@ export function registerSubagent(
   pi: ExtensionAPI,
   bar: BarHandle,
   steps: Steps,
+  startNotice: StartNotice,
 ): void {
   let loaded: Awaited<ReturnType<typeof loadAgents>> = {
     agents: new Map(),
@@ -259,7 +261,7 @@ export function registerSubagent(
     warnings: [],
   };
   let description = describe(loaded.agents);
-  const runs = createRuns(pi, () => loaded);
+  const runs = createRuns(pi, () => loaded, startNotice);
   const { store } = runs;
   store.subscribe(() =>
     publishTasks(pi.events, TASK_SOURCE, store.running().map(taskOf)),
@@ -369,8 +371,8 @@ export function registerSubagent(
 
   pi.on("agent_settled", () => runs.flush());
 
-  pi.on("session_start", async (_event, ctx) => {
-    await runs.open(ctx.sessionManager.getSessionFile());
+  pi.on("session_start", async (event, ctx) => {
+    await runs.open(ctx.sessionManager.getSessionFile(), event.reason);
     const { getAgentDir, CONFIG_DIR_NAME } = await loadPi();
     loaded = await loadAgents({
       user: join(getAgentDir(), "agents"),

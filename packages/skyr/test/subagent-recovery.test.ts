@@ -1,5 +1,11 @@
 // A crashed parent's finished children: the collector sweep and the reaper on session_start.
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   type FauxResponseFactory,
@@ -161,11 +167,11 @@ test("a recovered run's delivered line says it was recovered, with no time, and 
   await vi.waitFor(() => expect(parentTurns(parent)).toHaveLength(3));
   await parent.session.waitForIdle();
   const message = parent.session.messages.find(
-    (m) => m.role === "custom" && m.customType === "skyr.subagent",
+    (m) => m.role === "custom" && m.customType === "skyr.ended",
   );
   if (message?.role !== "custom") throw new Error("nothing was delivered");
   const renderer =
-    parent.session.extensionRunner.getMessageRenderer("skyr.subagent");
+    parent.session.extensionRunner.getMessageRenderer("skyr.ended");
   if (!renderer) throw new Error("no renderer for delivered answers");
   const lines = messageHost(renderer, message, { outputPad: 0 })
     .lines(200)
@@ -174,7 +180,7 @@ test("a recovered run's delivered line says it was recovered, with no time, and 
   // The sweep delivers runs in directory order
   expect(lines.sort()).toEqual([
     expect.stringMatching(
-      /^× agent & +"fails the old call" +← delivered · disk full · recovered after a restart · 42 tok +cafebabe$/,
+      /^× agent & +"fails the old call" +disk full · recovered after a restart · 42 tok +cafebabe$/,
     ),
     expect.stringMatching(
       /^✓ agent & +scout "answers the old call" +← delivered · recovered after a restart · 42 tok +deadbeef$/,
@@ -183,6 +189,104 @@ test("a recovered run's delivered line says it was recovered, with no time, and 
   // The sweep knows the run's usage from its stored result; the delivery must carry it too.
   const runs = message.details as Array<{ usage: typeof usage }>;
   expect(runs.map((r) => r.usage)).toEqual([usage, usage]);
+});
+
+/** Plants the job dir of a child that ended without a result: what it was asked, and its last heartbeat. */
+function plantBeat(
+  parent: Parent,
+  id: string,
+  pid: number,
+  now = 17_000,
+): string {
+  const dir = join(jobsRootOf(parent), id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "spec.json"),
+    JSON.stringify({ id, description: "digs deep", agent: "scout" }),
+  );
+  writeFileSync(
+    join(dir, "activity.json"),
+    JSON.stringify({
+      v: 1,
+      id,
+      turns: 2,
+      toolCalls: 3,
+      tokens: 42,
+      startedAt: 1_000,
+      now,
+      pid,
+    }),
+  );
+  return dir;
+}
+
+test("a child that died with a killed Pi, leaving no result, is told once as stopped, with its time", async () => {
+  const parent = await parentSession({
+    respond: turnRouter([call({ prompt: "pick" })]),
+  });
+  await parent.session.prompt("go");
+  // Its pid is another process's by now, which the old heartbeat gives away
+  const dir = plantBeat(parent, "deadbeef01", process.pid);
+
+  await parent.session.reload();
+  await parent.session.reload();
+  await parent.session.waitForIdle();
+
+  const told = parent.session.messages.flatMap((m) =>
+    m.role === "custom" && m.customType === "skyr.ended" ? [m] : [],
+  );
+  expect(told).toHaveLength(1);
+  expect(textOf(told[0] as never)).toContain(
+    'subagent: scout "digs deep" was stopped because Pi ended before it answered',
+  );
+  expect(told[0]?.details).toMatchObject([
+    { status: "aborted", startedAt: 1_000, endedAt: 17_000, turns: 2 },
+  ]);
+  expect(existsSync(dir)).toBe(false);
+  expect(parentTurns(parent)).toHaveLength(2);
+});
+
+test("a child that died before its first heartbeat is told as never started, once it has been silent long enough", async () => {
+  const parent = await parentSession({
+    respond: turnRouter([call({ prompt: "pick" })]),
+  });
+  await parent.session.prompt("go");
+  const dir = plantBeat(parent, "deadbeef01", 1);
+  rmSync(join(dir, "activity.json"));
+  const told = () =>
+    parent.session.messages.flatMap((m) =>
+      m.role === "custom" ? [textOf(m as never)] : [],
+    );
+
+  await parent.session.reload();
+  expect(told()).toEqual([]);
+
+  const old = new Date(Date.now() - 3 * 60 * 1000);
+  utimesSync(join(dir, "spec.json"), old, old);
+  await parent.session.reload();
+  expect(told()).toEqual([
+    expect.stringContaining(
+      '"digs deep" was stopped because Pi ended before it started',
+    ),
+  ]);
+});
+
+test("a child whose process still runs is left alone, and nothing says it ended", async () => {
+  const parent = await parentSession({
+    respond: turnRouter([call({ prompt: "pick" })]),
+  });
+  await parent.session.prompt("go");
+  const dir = plantBeat(parent, "deadbeef01", process.pid, Date.now());
+
+  await parent.session.reload();
+  await parent.session.waitForIdle();
+
+  expect(existsSync(dir)).toBe(true);
+  expect(
+    parent.session.messages.some(
+      (m) => m.role === "custom" && m.customType === "skyr.ended",
+    ),
+  ).toBe(false);
 });
 
 test("a malformed job is reaped only when it has aged out; a fresh one stays for its live child", async () => {

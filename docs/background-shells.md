@@ -44,3 +44,11 @@ still runs through Pi, so after a hard kill (SIGKILL, out of memory) a job dies 
 writes; a quiet one keeps running until the next session's cleanup stops it, and the session that
 started it is told it ended with Pi. Under tengi, jobs end when tengi exits.
 Job directories are kept for seven days.
+
+<a id="resuming"></a>**Resuming a session.** Everything the session had running, shells and
+subagents alike, is told in one message when the session opens again: what ended, how, and the
+answer of a subagent that still finished. The message starts no turn; the model reads it with your
+next prompt. After a `/reload` an end that was missed does start one, since the work goes on. When
+Pi was killed rather than quit, a subagent that had not started its own process is not told of; one
+that had can live on by itself, and its answer is told the next time the session opens after it
+ends. The message says that nothing runs only when skyr has checked.

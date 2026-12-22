@@ -46,7 +46,7 @@ arrive together. Esc does not stop a background subagent; `/subagents` opens the
 ones and `/subagents stop <id|slot|all>` stops them, one task at a time or all (a slot is the number
 the bar shows, and a stop names what it stopped). A `/reload` stops background
 subagents; the reloaded session receives one message naming each, so the model knows their answers
-will not come. A call's row in the transcript is a record, `✓ agent "label"` with its turns, tokens,
+will not come. Quitting stops them too: [what a resumed session is told](background-shells.md#resuming). A call's row in the transcript is a record, `✓ agent "label"` with its turns, tokens,
 time and id; several tasks get a header with their shared mark (`!` for a mix) and one record each
 under it. An HTML export draws each finished skyr row (for the built-in tools, `grep` and `find`
 only: Pi's export template draws the others itself) with its running head above it, because Pi

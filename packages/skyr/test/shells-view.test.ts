@@ -157,8 +157,8 @@ test("a stopped job says who stopped it", () => {
     message({ ...stopped, stopReason })[2];
   expect(reason("user")).toContain("stopped by you");
   expect(reason("agent")).toContain("stopped by the agent");
-  expect(reason("session")).toContain("stopped by the session ending");
-  expect(reason("pi")).toContain("stopped by Pi ending");
+  expect(reason("session")).toContain("ended with the session");
+  expect(reason("pi")).toContain("ended with Pi");
   expect(message(stopped)[0]).toBe("■ bash &");
 });
 

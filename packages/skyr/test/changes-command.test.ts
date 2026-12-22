@@ -14,7 +14,8 @@ beforeAll(() => initTheme("dark"));
 /** The list's rows, without the line that says since when and with single spaces. */
 async function listed(s: Awaited<ReturnType<typeof started>>) {
   let rows: string[] = [];
-  await s.box("/changes", (box) => {
+  await s.box("/changes", async (box) => {
+    await box.shows("changed since");
     rows = box
       .lines(100)
       .slice(3, -1)
@@ -39,6 +40,7 @@ test("files changed by tool, by shell and by hand are listed under who changed t
   s.put("both.txt", "mine\n");
   s.put("mine.txt", "mine\n");
   await s.box("/changes", async (box) => {
+    await box.shows("changed since");
     expect(
       box
         .lines(100)
@@ -88,21 +90,42 @@ test("what a rewind took back is not listed, and work from before a reload still
   await s.session.reload();
   expect(await listed(s)).toEqual(["by the agent (1)", "› new a.txt +1 -0"]);
   rmSync(join(s.cwd, "a.txt"));
-  await s.session.prompt("/changes");
-  expect(s.notices.at(-1)).toMatch(
-    /^changes: no file is different from \d\d:\d\d$/,
+  await s.box("/changes", async (box) => {
+    await box.shows("no file is different from");
+    box.press(ESC);
+  });
+});
+
+test("with nothing to compare it says why, without a box", async () => {
+  const why = async (s: Awaited<ReturnType<typeof started>>) => {
+    // Waits for the first look at the files, which `/changes` waits for in its box
+    await s.session.prompt("/rewind");
+    await s.session.prompt("/changes");
+    return s.notices.at(-1);
+  };
+  expect(await why(await started(script()))).toBe(
+    "changes: nothing to compare with yet; send a message first",
+  );
+  expect(await why(await started(script(), [], false))).toBe(
+    "changes: no files are saved: this is not a git repo",
   );
 });
 
-test("with nothing to compare it says why", async () => {
-  const s = await started(script());
-  await s.session.prompt("/changes");
-  expect(s.notices.at(-1)).toBe(
-    "changes: nothing to compare with before your first message",
+test("a look in the middle of a command hides none of its files later", async () => {
+  const s = await started(
+    script([
+      bash(
+        "git init -q app; echo 1 > app/a.js; until [ -f .git/go ]; do sleep 0.05; done; rm -rf app/.git",
+      ),
+    ]),
   );
-  const bare = await started(script(), [], false);
-  await bare.session.prompt("/changes");
-  expect(bare.notices.at(-1)).toBe(
-    "changes: no files are saved: this is not a git repo",
-  );
+  const run = s.session.prompt("run");
+  await vi.waitFor(() => expect(s.read("app/a.js")).toBe("1\n"));
+  await s.box("/changes", async (box) => {
+    await box.shows("different from");
+    box.press(ESC);
+  });
+  s.put(".git/go", "");
+  await run;
+  expect(await listed(s)).toEqual(["by the agent (1)", "› new app/a.js +1 -0"]);
 });

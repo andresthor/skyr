@@ -3,7 +3,7 @@
  * that would change or stay. It changes nothing; it closes with what was chosen.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { type Glyphs, glyphsOf } from "../ui/caps.js";
 import { fitToWidth } from "../ui/fit.js";
 import { formatClock, plural } from "../ui/format.js";
@@ -17,6 +17,7 @@ import {
 } from "../ui/panel.js";
 import { pickRow } from "../ui/pick-row.js";
 import { describeCause, oneLine, sanitize } from "../ui/text.js";
+import { wrapped } from "../ui/wrap.js";
 import type { RewindPlan, WorkSize } from "./plan.js";
 import type { PromptPoint } from "./session.js";
 import type { Offer } from "./taken.js";
@@ -163,7 +164,7 @@ class RewindBox implements PanelContent {
       ),
     );
     const say = (text: string, token: Token) =>
-      lines.push("", ...this.wrapped(text, token, width));
+      lines.push("", ...wrapped(this.panel.paint, text, token, width));
     const reason = this.source.noFiles ?? step.failure;
     if (reason) say(`files stay as they are: ${reason}`, "warning");
     else if (!step.plan)
@@ -331,7 +332,7 @@ class RewindBox implements PanelContent {
     // Room for the blank line and the cursor's row, so neither pushes the notice's start out
     const most = Math.max(1, rows - 2);
     const head = notice
-      ? [...this.wrapped(notice, "warning", width, most), ""]
+      ? [...wrapped(this.panel.paint, notice, "warning", width, most), ""]
       : [];
     const at = head.length + this.cursor;
     // On the first row the notice above it is in view too
@@ -350,24 +351,6 @@ class RewindBox implements PanelContent {
       ),
     );
     return [...head, ...list];
-  }
-
-  /** `text` on at most `most` lines; a cut one ends in an ellipsis. */
-  private wrapped(
-    text: string,
-    token: Token,
-    width: number,
-    most = Number.POSITIVE_INFINITY,
-  ): string[] {
-    const room = Math.max(1, width - 1);
-    const lines = wrapTextWithAnsi(text, room);
-    if (lines.length > most)
-      lines.splice(
-        most - 1,
-        lines.length,
-        this.cut(`${lines[most - 1]}${this.glyphs.ellipsis}`, room),
-      );
-    return lines.map((line) => this.ink(` ${line}`, token));
   }
 
   private sizeOf(index: number): string {

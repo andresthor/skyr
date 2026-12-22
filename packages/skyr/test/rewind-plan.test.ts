@@ -548,7 +548,7 @@ test("every file that differs is listed by path, with who changed it", async () 
   expect(made?.before).toBeNull();
 });
 
-test("a command that moved HEAD counts as git, unless the agent or someone else changed the file too", async () => {
+test("a command that moved HEAD counts as git, as the agent's where the agent changed the file too, and as both where you did", async () => {
   const s = await session({ edited: "1", saved: "1", git: "1" });
   const start = await s.point();
   await s.edits({ edited: "2" });
@@ -567,7 +567,7 @@ test("a command that moved HEAD counts as git, unless the agent or someone else 
   expect(found.map(({ path, by }) => `${path} ${by}`)).toEqual([
     "edited agent",
     "git git",
-    "saved others",
+    "saved both",
   ]);
 });
 
@@ -588,4 +588,24 @@ test("a file that became ignored is still listed, as not saved", async () => {
     await s.store.take(),
   );
   expect(found.find(({ path }) => path === "a")?.after).toBe("unseen");
+});
+
+test("a file back in an earlier state is listed under who had changed it by then", async () => {
+  const s = await session({ a: "1", b: "1" });
+  const start = await s.point();
+  put(s.repo, { a: "mine", b: "mine" });
+  await s.edits({ a: "2", b: "2" });
+  await s.edits({ a: "mine" });
+  put(s.repo, { b: "1" });
+  await s.edits({ b: "3" });
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found.map(({ path, by }) => `${path} ${by}`)).toEqual([
+    "a others",
+    "b agent",
+  ]);
 });

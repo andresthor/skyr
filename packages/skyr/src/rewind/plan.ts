@@ -147,34 +147,37 @@ export async function changedSince(
   stretches: readonly Stretch[],
   now: Snapshot,
 ): Promise<ChangedPath[]> {
-  const seen = new Map<
-    string,
-    { before: Sight; after: Sight; by: Set<"agent" | "git" | "others"> }
-  >();
+  type Who = "agent" | "git" | "others";
+  /** Every state a path has been in, and who had changed it by then. */
+  const seen = new Map<string, { state: Sight; by: readonly Who[] }[]>();
   for (const { work, changes } of await spansOf(store, start, stretches, now))
     for (const { path, before, after } of changes) {
-      const file = seen.get(path) ?? { before, after, by: new Set() };
-      seen.set(path, file);
-      file.after = after;
-      file.by.add(
+      const states = seen.get(path) ?? [{ state: before, by: [] }];
+      seen.set(path, states);
+      const who: Who =
         work && byAgentIn(work, path)
           ? "agent"
           : work && work.from.head !== work.to.head
             ? "git"
-            : "others",
+            : "others";
+      // Back as it was, by a rewind or by hand: nothing done to it since then is left
+      const earlier = states.find(
+        ({ state }) => state !== "unseen" && sameState(state, after),
       );
+      states.push({
+        state: after,
+        by: earlier?.by ?? [...new Set([...(states.at(-1)?.by ?? []), who])],
+      });
     }
   return [...seen]
-    .filter(([, { before, after }]) => !sameState(before, after))
-    .map(([path, { before, after, by }]): ChangedPath => {
-      const who = by.has("agent")
-        ? by.has("others")
-          ? "both"
-          : "agent"
-        : by.has("others")
-          ? "others"
-          : "git";
-      return { path, before, after, by: who };
+    .flatMap(([path, states]): ChangedPath[] => {
+      const [first, last] = [states[0], states.at(-1)];
+      if (!first || !last || sameState(first.state, last.state)) return [];
+      const who = new Set(last.by);
+      const others = who.size > 1 ? "both" : "others";
+      const agents = who.has("agent") ? "agent" : "git";
+      const by = who.has("others") ? others : agents;
+      return [{ path, before: first.state, after: last.state, by }];
     })
     .sort((a, b) => (a.path < b.path ? -1 : 1));
 }

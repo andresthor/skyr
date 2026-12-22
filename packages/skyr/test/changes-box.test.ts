@@ -2,7 +2,11 @@
 import { initTheme, renderDiff } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { type ChangesSource, openChangesBox } from "../src/changes/box.js";
+import {
+  type Changes,
+  type ChangesSource,
+  openChangesBox,
+} from "../src/changes/box.js";
 import { panelHost } from "./panel-host.js";
 import { expectInert, HOSTILE } from "./session.js";
 import { CORPUS, WIDTHS_SWEEP } from "./ui.js";
@@ -22,7 +26,7 @@ beforeEach(() => {
   };
 });
 
-type File = ChangesSource["files"][number];
+type File = Changes["files"][number];
 const state = { mode: "100644", oid: "1" };
 const file = (path: string, o: Partial<File> = {}): File => ({
   path,
@@ -44,16 +48,26 @@ const FILES = [
 const many = (n: number) =>
   Array.from({ length: n }, (_, i) => file(`src/f${i}.js`));
 
-async function box(o: Partial<ChangesSource> & { rows?: number } = {}) {
+/** The box, once it shows its files. */
+async function box(
+  o: Partial<Changes & ChangesSource> & { rows?: number } = {},
+) {
   const host = panelHost({ rows: o.rows });
+  const { rows: _, load, renderDiff: colour = (diff) => diff, ...changes } = o;
   const closed = openChangesBox(host.ui, "off", {
-    since: "22:10",
-    files: FILES,
-    diff: async () => [" 1 one", "-2 two", "+2 2"],
-    renderDiff: (diff) => diff,
-    ...o,
+    load:
+      load ??
+      (async () => ({
+        since: "22:10",
+        files: FILES,
+        diff: async () => [" 1 one", "-2 two", "+2 2"],
+        ...changes,
+      })),
+    renderDiff: colour,
   });
-  return { ...(await host.opened), closed };
+  const mounted = await host.opened;
+  if (!load) await mounted.shows("changed since");
+  return { ...mounted, closed };
 }
 
 /** The body: the frame without its two rules. */
@@ -347,6 +361,107 @@ test("a line of a minified file is cut before it is coloured", async () => {
   });
   b.press(ENTER);
   await b.shows("xxx");
-  expect(colour.mock.calls[0]?.[0].length).toBe(1_000);
+  expect(colour.mock.calls[0]?.[0].length).toBe(1_001);
   onTestFinished(() => b.press(ESC, ESC));
+});
+
+test("the box opens at once, says it is looking, and then lists the files", async () => {
+  let found = (_: Changes) => {};
+  const b = await box({
+    load: () =>
+      new Promise((resolve) => {
+        found = resolve;
+      }),
+  });
+  expect(body(b.lines(80))).toEqual([" looking at the files…"]);
+  b.press(DOWN, UP, PAGE_DOWN, ENTER);
+  found({ since: "22:10", files: FILES, diff: async () => [] });
+  await b.shows("changed since");
+  expect(b.text(80)).toMatch(/›.*src\/stock\.js/);
+});
+
+test("with nothing changed, or a look that failed, the box says so", async () => {
+  const none = await box({
+    load: async () => ({ since: "22:10", files: [], diff: async () => [] }),
+  });
+  await none.shows("no file is different from 22:10");
+  none.press(DOWN, ENTER, ESC);
+  await none.closed;
+  const failed = await box({ load: () => Promise.reject(new Error("why\n!")) });
+  await failed.shows("why !");
+  failed.press(DOWN, ENTER, ESC);
+  await failed.closed;
+});
+
+test("a look that ends after the box was closed changes nothing", async () => {
+  let fail = (_: Error) => {};
+  const b = await box({
+    load: () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  });
+  b.press(ESC);
+  await b.closed;
+  fail(new Error("too late"));
+  await new Promise((done) => setTimeout(done));
+});
+
+test.each([
+  [14, 40],
+  [16, 40],
+  [24, 30],
+  [24, 60],
+  [40, 80],
+])(
+  "at %d rows by %d columns a long notice is cut at its end, with all above the first file in view",
+  async (rows, width) => {
+    const b = await box({
+      rows,
+      notice: `Files stopped being saved: ${"no room left ".repeat(16)}`,
+      files: many(3),
+    });
+    const lines = body(b.lines(width));
+    expect(lines[0]).toBe(" changed since 22:10");
+    expect(lines[1]).toContain("Files stopped being");
+    expect(lines.join("\n")).toContain("› src/f0.js");
+  },
+);
+
+test("a line wider than the pane goes on below, so a change at its end shows", async () => {
+  initTheme("dark");
+  const long = "word ".repeat(20);
+  const b = await box({
+    diff: async () => [`-1 ${long}old`, `+1 ${long}new`],
+    renderDiff,
+  });
+  b.press(ENTER);
+  await b.shows("new");
+  const text = b.text(40);
+  expect(text).toContain("old");
+  expect(text).toContain("new");
+  const wide = await box({ diff: async () => [`+1 ${"漢".repeat(60)}x`] });
+  wide.press(ENTER);
+  await wide.shows("漢");
+  const chars = body(wide.lines(40)).slice(2).join("").match(/漢|x/g);
+  expect(chars).toHaveLength(61);
+});
+
+test("a diff that would take long to mark word by word is coloured line by line, and one too long to draw is cut", async () => {
+  initTheme("dark");
+  const diff = Array.from({ length: 5_000 }, (_, i) =>
+    i % 3 === 0
+      ? ` ${i} same`
+      : `${i % 3 === 1 ? "-" : "+"}${i} ${`${i},`.repeat(150)}`,
+  );
+  const b = await box({ rows: 60, diff: async () => diff, renderDiff });
+  b.press(ENTER);
+  const from = performance.now();
+  await b.shows("1 1,1,1");
+  expect(performance.now() - from).toBeLessThan(2_000);
+  const rows = b.component.render(80).slice(3, 8).join("");
+  expect(rows).toContain("\x1b[38");
+  expect(rows).not.toContain("\x1b[7m");
+  b.press(...Array.from({ length: 400 }, () => PAGE_DOWN));
+  expect(b.text(80)).toMatch(/\d+ more lines/);
 });

@@ -74,7 +74,7 @@ test("choosing a prompt shows every file by what happens to it, before anything 
     " goes back (2)",
     "   src/stock.js",
     "   new.js  removed",
-    " goes back, with anything you saved to it while a command ran (1)",
+    " goes back, with anything else written to it while a command ran (1)",
     "   built.js",
     " stays as it is (1)",
     "   README.md  changed since, not by the agent",
@@ -226,11 +226,37 @@ test("file names can't act on the terminal, at any width", async () => {
   const b = await box({
     plans: {
       back: [file(HOSTILE), file(HOSTILE, { byCommand: true })],
-      kept: [{ path: HOSTILE, why: "changed since, not by the agent" }],
+      kept: [{ path: HOSTILE, why: `it may hold what was in ${HOSTILE}` }],
     },
   });
   b.press(ENTER);
   await b.shows("goes back");
   for (const width of WIDTHS_SWEEP)
     expectInert(b.component.render(width), width);
+});
+
+test("the last rewind can be undone from the top row, which the cursor does not start on", async () => {
+  const b = await box({ undo: async () => PLAN });
+  await b.shows("5 files");
+  const [, ...rows] = b.lines(50);
+  expect(rows.slice(0, 2)).toEqual([
+    "   undo the last rewind of the files",
+    " › three                           5 files +44 -7",
+  ]);
+  b.press(UP, ENTER);
+  await b.shows("goes back");
+  expect(b.text()).not.toMatch(/chat|go back/);
+  b.press(ENTER);
+  expect(await b.choice).toEqual({ scope: "files", plan: PLAN });
+});
+
+test("an undo with nothing left to put back can't be chosen", async () => {
+  const b = await box({
+    undo: async () => ({ back: [], kept: PLAN.kept }),
+  });
+  b.press(UP, ENTER);
+  await b.shows("no file can go back");
+  expect(b.text(90)).toContain("README.md");
+  b.press("1", ENTER, ESC, ESC);
+  expect(await b.choice).toBeUndefined();
 });

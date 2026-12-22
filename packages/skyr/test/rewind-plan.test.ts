@@ -1,50 +1,93 @@
 // What a rewind may take back. Each test plays a sequence on real files, then rewinds it.
 import {
+  copyFileSync,
   existsSync,
   readFileSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { planRewind, type Stretch } from "../src/rewind/plan.js";
+import {
+  planRewind,
+  planUndo,
+  type RewindPlan,
+  type Stretch,
+} from "../src/rewind/plan.js";
+import { createRecorder } from "../src/rewind/recorder.js";
 import { restoreFiles } from "../src/rewind/restore.js";
 import { commitAll, git, gitRepo, opened, put, scratchDir } from "./rewind.js";
 
 /** A repo holding `files`, with the chosen point right after they were written. */
-async function session(files: Record<string, string> = {}) {
+async function session(
+  files: Record<string, string> = {},
+  prepare: (repo: string) => void = () => {},
+) {
   const repo = gitRepo("rewind-repo-");
   put(repo, files);
+  prepare(repo);
   const store = await opened(scratchDir("rewind-agent-"), repo);
   const start = await store.take();
   const stretches: Stretch[] = [];
-  const during = async (by: Stretch["by"], work: () => void) => {
-    const from = await store.take();
-    work();
-    stretches.push({ from, to: await store.take(), by });
-  };
+  let undoable: Stretch | undefined;
+  const recorder = createRecorder(
+    store,
+    repo,
+    (record) => {
+      if (record.type === "point") return;
+      stretches.push(record.stretch);
+      if (record.type === "restore") undoable = record.stretch;
+    },
+    (cause) => {
+      throw cause;
+    },
+  );
   const at = (path: string) => join(repo, path);
+  const restore = async (plan: RewindPlan) => {
+    const done = await recorder.during(() =>
+      restoreFiles(store, plan.back, repo),
+    );
+    return {
+      back: [...done.restored].sort(),
+      kept: [...plan.kept, ...done.kept].map(({ path }) => path).sort(),
+    };
+  };
+  const plan = async () => {
+    await recorder.flush();
+    return planRewind(store, start, stretches, await store.take());
+  };
   return {
     repo,
     at,
     store,
     stretches,
-    /** The agent's edit tool writes these files. */
-    edits: (changed: Record<string, string>) =>
-      during(Object.keys(changed), () => put(repo, changed)),
+    plan,
+    /** The agent's edit tool writes these files; `meanwhile` is what you save as it does. */
+    async edits(
+      changed: Record<string, string>,
+      { how = "done" as "done" | "failed", meanwhile = {} } = {},
+    ) {
+      for (const path of Object.keys(changed))
+        await recorder.begin({ id: path, writes: { path }, nested: false });
+      put(repo, { ...changed, ...meanwhile });
+      for (const path of Object.keys(changed)) await recorder.end(path, how);
+      await recorder.flush();
+    },
     /** The agent's shell runs `work`. */
-    runs: (work: () => void) => during("command", work),
+    async runs(work: () => void) {
+      await recorder.begin({ id: "run", writes: "command", nested: false });
+      work();
+      await recorder.end("run", "done");
+      await recorder.flush();
+    },
     read: (path: string) =>
       existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined,
-    async rewind() {
-      const now = await store.take();
-      const plan = await planRewind(store, start, stretches, now);
-      const done = await restoreFiles(store, plan.back, repo);
-      const kept = [...plan.kept, ...done.kept].map(({ path }) => path).sort();
-      const { restored } = done;
-      stretches.push({ from: now, to: await store.take(), by: restored });
-      return { back: [...restored].sort(), kept };
+    rewind: async () => restore(await plan()),
+    async undo() {
+      if (!undoable) throw new Error("no rewind to undo");
+      return restore(await planUndo(store, undoable, await store.take()));
     },
   };
 }
@@ -52,7 +95,7 @@ async function session(files: Record<string, string> = {}) {
 test("the agent's files go back; the one you edited after it and the one only you edited stay and are named", async () => {
   const s = await session({ a: "1", b: "1", c: "1", mine: "1", idle: "1" });
   await s.edits({ a: "2", b: "2" });
-  await s.runs(() => put(s.repo, { c: "2", made: "2" }));
+  await s.runs(() => put(s.repo, { c: "3", made: "3" }));
   put(s.repo, { b: "2 and mine", mine: "2" });
   expect(await s.rewind()).toEqual({
     back: ["a", "c", "made"],
@@ -86,10 +129,7 @@ test("your edit between two of the agent's keeps the file", async () => {
 
 test("what you save while the agent's edit runs is yours unless it is the same file", async () => {
   const s = await session({ a: "1", mine: "1" });
-  await s.edits({ a: "2" });
-  const last = s.stretches.at(-1);
-  put(s.repo, { mine: "2" });
-  if (last) last.to = await s.store.take();
+  await s.edits({ a: "2" }, { meanwhile: { mine: "2" } });
   expect(await s.rewind()).toEqual({ back: ["a"], kept: ["mine"] });
 });
 
@@ -126,10 +166,8 @@ test("your ignored files survive the agent un-ignoring them, also where the .git
     "notes/.gitignore": "*\n",
     "notes/mine.md": "mine",
   });
-  await s.runs(() => {
-    writeFileSync(s.at(".gitignore"), "");
-    rmSync(s.at("notes/.gitignore"));
-  });
+  await s.runs(() => writeFileSync(s.at(".gitignore"), ""));
+  await s.runs(() => rmSync(s.at("notes/.gitignore")));
   const { back, kept } = await s.rewind();
   expect(back).toEqual([".gitignore"]);
   expect(kept).toEqual([".env", "notes/mine.md"]);
@@ -145,8 +183,11 @@ test("a file you wrote while its name was ignored is not replaced by the agent's
   });
   put(s.repo, { ".env": "real keys" });
   await s.runs(() => put(s.repo, { ".gitignore": "# none\n" }));
-  const { kept } = await s.rewind();
-  expect(kept).toEqual([".env"]);
+  // What `.env` held before is only in the example now
+  expect(await s.rewind()).toEqual({
+    back: [".gitignore"],
+    kept: [".env", ".env.example"],
+  });
   expect(s.read(".env")).toBe("real keys");
 });
 
@@ -169,9 +210,7 @@ test("a file copied in from an ignored one that is then deleted stays, as it may
 
 test("a file an edit was cut short on stays, since nobody knows what it wrote", async () => {
   const s = await session({ a: "1" });
-  await s.edits({ a: "2" });
-  const cut = s.stretches.pop();
-  if (cut) s.stretches.push({ ...cut, by: [], unclear: ["a"] });
+  await s.edits({ a: "2" }, { how: "failed" });
   await s.edits({ a: "3" });
   expect(await s.rewind()).toEqual({ back: [], kept: ["a"] });
 });
@@ -228,4 +267,190 @@ test("files under a folder the agent made a repo of its own are kept", async () 
   const { back } = await s.rewind();
   expect(back).toEqual([]);
   expect(s.read("sub/a")).toBe("mine");
+});
+
+/** `path` was last written well before anything the agent does. */
+const old = (path: string) => {
+  const then = new Date(Date.now() - 60_000);
+  utimesSync(path, then, then);
+};
+
+test("a file you edited and the agent then renamed stays under its new name, however often it moves", async () => {
+  const s = await session({ a: "1", other: "1" });
+  await s.edits({ a: "2", other: "2" });
+  put(s.repo, { a: "2 and mine" });
+  await s.runs(() => renameSync(s.at("a"), s.at("b")));
+  expect(await s.plan()).toMatchObject({
+    back: [{ path: "other" }],
+    kept: [{ path: "a" }, { path: "b", why: "it may hold what was in a" }],
+  });
+  await s.runs(() => renameSync(s.at("b"), s.at("c")));
+  expect(await s.rewind()).toEqual({ back: ["other"], kept: ["a", "c"] });
+  expect(s.read("c")).toBe("2 and mine");
+});
+
+test("a file you edited stays also when the rename replaced one, or you made the old name again", async () => {
+  const s = await session({ a: "1", b: "1" });
+  await s.edits({ a: "2" });
+  put(s.repo, { a: "2 and mine" });
+  await s.runs(() => renameSync(s.at("a"), s.at("b")));
+  put(s.repo, { a: "new and mine" });
+  expect(await s.rewind()).toEqual({ back: [], kept: ["a", "b"] });
+  expect([s.read("a"), s.read("b")]).toEqual(["new and mine", "2 and mine"]);
+});
+
+test("a file only you edited that the agent renamed comes back as you left it", async () => {
+  const s = await session({ a: "1" });
+  put(s.repo, { a: "mine" });
+  await s.runs(() => renameSync(s.at("a"), s.at("b")));
+  expect(await s.rewind()).toEqual({ back: ["a", "b"], kept: [] });
+  expect(s.read("a")).toBe("mine");
+});
+
+test.each(["an ignored file", "a file from outside the repo"])(
+  "%s moved over a saved one stays, as it may be the only copy",
+  async (from) => {
+    const s = await session({ ".gitignore": "*.local\n", conf: "sample" });
+    const source = from.startsWith("an ignored")
+      ? s.at("conf.local")
+      : join(scratchDir("rewind-outside-"), "conf");
+    writeFileSync(source, "real keys");
+    old(source);
+    await s.runs(() => renameSync(source, s.at("conf")));
+    expect(await s.plan()).toMatchObject({
+      back: [],
+      kept: [{ path: "conf", why: expect.stringContaining("from outside") }],
+    });
+  },
+);
+
+test("a file from outside stays when the agent then edits it", async () => {
+  const s = await session();
+  const source = join(scratchDir("rewind-outside-"), "notes");
+  writeFileSync(source, "mine");
+  old(source);
+  await s.runs(() => renameSync(source, s.at("notes")));
+  await s.edits({ notes: "mine and more" });
+  expect(await s.rewind()).toEqual({ back: [], kept: ["notes"] });
+});
+
+test("a repo file the agent replaced by way of its own temp file goes back", async () => {
+  const s = await session({ a: "1", ".gitignore": "*.tmp\n" });
+  await s.runs(() => {
+    put(s.repo, { "a.tmp": "2" });
+    renameSync(s.at("a.tmp"), s.at("a"));
+    copyFileSync(s.at("a"), s.at("copy"));
+  });
+  expect(await s.rewind()).toEqual({ back: ["a", "copy"], kept: [] });
+  expect(s.read("a")).toBe("1");
+});
+
+test("work brought back from an older stash is not the agent's to take back", async () => {
+  const s = await session({ a: "1" });
+  git(s.repo, "add", ".");
+  git(s.repo, "commit", "-qm", "base");
+  for (const text of ["older work", "newer work"]) {
+    put(s.repo, { a: text });
+    git(s.repo, "stash", "push", "-q");
+  }
+  await s.edits({ made: "1" });
+  await s.runs(() => git(s.repo, "stash", "pop", "-q", "stash@{1}"));
+  expect(await s.rewind()).toEqual({ back: ["made"], kept: ["a"] });
+  expect(s.read("a")).toBe("older work");
+});
+
+test("a file written and committed by one command stays, with git named as the reason", async () => {
+  const s = await session();
+  await s.runs(() => {
+    put(s.repo, { made: "1" });
+    git(s.repo, "add", ".");
+    git(s.repo, "commit", "-qm", "made");
+  });
+  expect((await s.plan()).kept).toEqual([
+    { path: "made", why: "a command that also ran git changed it" },
+  ]);
+});
+
+test("an ignored file the agent edited is named, since it can't go back", async () => {
+  const s = await session({ ".gitignore": ".env\n", ".env": "KEY=1" });
+  await s.edits({ ".env": "KEY=2" });
+  await s.edits({ ".env": "KEY=3", "seed.txt": "2" });
+  expect(await s.plan()).toMatchObject({
+    back: [{ path: "seed.txt" }],
+    kept: [{ path: ".env", why: expect.stringContaining("never saved") }],
+  });
+});
+
+test("a rewind can be undone and done again, also what it deleted, but not over what changed since", async () => {
+  const s = await session({ a: "1", gone: "1", later: "1" });
+  await s.runs(() => {
+    put(s.repo, { a: "2a", made: "2m", later: "2l" });
+    rmSync(s.at("gone"));
+  });
+  const all = ["a", "gone", "later", "made"];
+  const texts = () => all.map(s.read);
+  expect(await s.rewind()).toEqual({ back: all, kept: [] });
+  expect(await s.undo()).toEqual({ back: all, kept: [] });
+  expect(texts()).toEqual(["2a", undefined, "2l", "2m"]);
+  expect(await s.undo()).toEqual({ back: all, kept: [] });
+  expect(texts()).toEqual(["1", "1", "1", undefined]);
+  put(s.repo, { later: "mine" });
+  expect(await s.undo()).toEqual({
+    back: ["a", "made"],
+    kept: ["gone", "later"],
+  });
+  expect(texts()).toEqual(["2a", "1", "mine", "2m"]);
+  // The undo was no work of yours, so the same prompt can still be gone back to
+  expect((await s.rewind()).back).toEqual(["a", "made"]);
+});
+
+test("the agent's copy of a file you edited stays when the original was then changed or removed", async () => {
+  const s = await session({ conf: "1", other: "1" });
+  await s.edits({ conf: "2" });
+  put(s.repo, { conf: "2 and mine" });
+  await s.runs(() => {
+    copyFileSync(s.at("conf"), s.at("conf.bak"));
+    put(s.repo, { conf: "broken" });
+  });
+  await s.runs(() => copyFileSync(s.at("conf.bak"), s.at("again")));
+  await s.runs(() => rmSync(s.at("conf")));
+  await s.edits({ other: "2", again: "3" });
+  expect(await s.rewind()).toEqual({
+    back: ["other"],
+    kept: ["again", "conf", "conf.bak"],
+  });
+  expect(s.read("conf.bak")).toBe("2 and mine");
+});
+
+test("a copy of what is still in the file you edited goes", async () => {
+  const s = await session({ conf: "1" });
+  await s.edits({ conf: "2" });
+  put(s.repo, { conf: "2 and mine" });
+  await s.runs(() => copyFileSync(s.at("conf"), s.at("conf.bak")));
+  expect(await s.rewind()).toEqual({ back: ["conf.bak"], kept: ["conf"] });
+});
+
+test("an undo that can't put a file back deletes none, as it may be the renamed one", async () => {
+  const s = await session({ a: "1" });
+  await s.runs(() => renameSync(s.at("a"), s.at("b")));
+  await s.rewind();
+  put(s.repo, { b: "mine" });
+  expect(await s.undo()).toEqual({ back: [], kept: ["a", "b"] });
+  expect([s.read("a"), s.read("b")]).toEqual(["1", "mine"]);
+});
+
+test("the files of a nested repo survive also where `.gitignore` lets every folder back in", async () => {
+  const s = await session(
+    { ".gitignore": "/*\n!*/\n!/.gitignore\n!/libs\n" },
+    (repo) => commitAll(join(repo, "libs/foo"), { "x.txt": "mine" }),
+  );
+  await s.runs(() => put(s.repo, { "libs/y.txt": "1" }));
+  await s.runs(() => {
+    rmSync(s.at("libs/foo/.git"), { recursive: true });
+    put(s.repo, { "libs/foo/x.txt": "mine, changed" });
+  });
+  expect(await s.rewind()).toEqual({
+    back: ["libs/y.txt"],
+    kept: ["libs/foo/x.txt"],
+  });
 });

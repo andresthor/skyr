@@ -8,6 +8,7 @@ import {
   chmod,
   lstat,
   mkdir,
+  readdir,
   readlink,
   rename,
   rmdir,
@@ -18,17 +19,13 @@ import {
 import { dirname, join, relative, sep } from "node:path";
 import { errnoOf } from "../errno.js";
 import type { FileState, SnapshotStore } from "./snapshots.js";
+import { sameState } from "./snapshots.js";
 
 /** One file to take from `after`, which must be what is on disk, back to `before`. */
 export interface FileReturn {
   path: string;
   before: FileState | null;
   after: FileState | null;
-  /**
-   * For a file to delete: epoch milliseconds before which it can't have existed. One that is
-   * older was moved here from where no snapshot looks, so this may be the only copy.
-   */
-  notBefore?: number;
 }
 
 export interface KeptFile {
@@ -36,6 +33,9 @@ export interface KeptFile {
   /** Completes "kept <path>: ". */
   why: string;
 }
+
+/** Why a file is not deleted: it may be the renamed one that did not come back. */
+export const NOT_FIRST = "another file could not go back first";
 
 /** A reason to leave this file alone and go on with the next. */
 class Keep extends Error {}
@@ -65,9 +65,6 @@ async function stateAt(path: string): Promise<FileState | null | "other"> {
   const mode = stats.mode & 0o100 ? "100755" : "100644";
   return { mode, oid: hash.digest("hex") };
 }
-
-const same = (a: FileState | null, b: FileState | null) =>
-  a?.mode === b?.mode && a?.oid === b?.oid;
 
 /** Throws `Keep` unless every folder above `path` is a real one, or missing with nothing in its place. */
 async function checkParents(root: string, path: string): Promise<void> {
@@ -116,7 +113,8 @@ async function put(
       const old = await statOf(target);
       await writeFile(temp, blob, {
         flag: "wx",
-        mode: state.mode === "100755" ? 0o777 : 0o666,
+        // Never more open than the file it replaces
+        mode: (state.mode === "100755" ? 0o777 : 0o666) & (old?.mode ?? 0o777),
       });
       if (old?.isFile()) {
         const plain = old.mode & 0o666;
@@ -133,9 +131,25 @@ async function put(
   }
 }
 
+/** Whether the folder at `dir` holds anything but `files`, or `cwd`, so that it can't go away. */
+async function holdsMore(
+  dir: string,
+  files: ReadonlySet<string>,
+  cwd: string,
+): Promise<boolean> {
+  if (`${cwd}${sep}`.startsWith(`${dir}${sep}`)) return true;
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (await holdsMore(path, files, cwd)) return true;
+    } else if (!files.has(path)) return true;
+  }
+  return false;
+}
+
 /**
  * Takes each file back. One that is something else by now, or can't be replaced, is kept with
- * the reason, and the rest go on.
+ * the reason. The others still get their content back, but then none is deleted.
  * Folders this empties are removed, except those holding `cwd` (absolute, links resolved).
  * Throws before touching anything when the store lacks a file's content.
  */
@@ -152,32 +166,19 @@ export async function restoreFiles(
     );
   const restored: string[] = [];
   const kept: KeptFile[] = [];
-  // Deletes first: a file may stand where a folder has to come back, and the other way round
-  const ordered = [...returns].sort(
-    (a, b) => Number(a.before !== null) - Number(b.before !== null),
-  );
-  for (const { path, before, after, notBefore } of ordered) {
+  const take = async ({ path, before, after }: FileReturn) => {
     const target = join(store.root, path);
     const check = async () => {
       await checkParents(store.root, path);
       const now = await stateAt(target);
       if (now === "other") throw new Keep("something else is in its place");
-      if (!same(now, after)) throw new Keep("it changed just now");
+      if (!sameState(now, after)) throw new Keep("it changed just now");
     };
     try {
       if (path.includes("\ufffd")) throw new Keep("its name is not UTF-8");
       await check();
       if (before) await put(store, target, before, check);
       else {
-        if (notBefore !== undefined) {
-          const born = (await statOf(target))?.birthtimeMs ?? 0;
-          if (born === 0)
-            throw new Keep(
-              "its age is unknown, so it may have been moved here",
-            );
-          if (born < notBefore)
-            throw new Keep("it is older than the work, so it was moved here");
-        }
         await unlink(target);
         await removeEmptied(store.root, path, cwd);
       }
@@ -189,6 +190,32 @@ export async function restoreFiles(
           : `can't change it (${errnoOf(error) ?? String(error)})`;
       kept.push({ path, why });
     }
+  };
+
+  const deletes = returns.filter(({ before }) => before === null);
+  const puts = returns.filter(({ before }) => before !== null);
+  // Where a file and a folder traded places, the delete has to make room
+  const blocked = ({ path }: FileReturn) =>
+    deletes.some(
+      ({ path: gone }) =>
+        gone.startsWith(`${path}/`) || path.startsWith(`${gone}/`),
+    );
+  for (const file of puts) if (!blocked(file)) await take(file);
+  const going = new Set(deletes.map(({ path }) => join(store.root, path)));
+  for (const { path } of puts.filter(blocked)) {
+    const target = join(store.root, path);
+    const stats = await statOf(target).catch(() => undefined);
+    if (stats?.isDirectory() && (await holdsMore(target, going, cwd)))
+      kept.push({ path, why: "a folder with other files is in its place" });
+  }
+  if (kept.length > 0)
+    for (const { path } of [...deletes, ...puts.filter(blocked)]) {
+      if (!kept.some((file) => file.path === path))
+        kept.push({ path, why: NOT_FIRST });
+    }
+  else {
+    for (const file of deletes) await take(file);
+    for (const file of puts) if (blocked(file)) await take(file);
   }
   return { restored, kept };
 }

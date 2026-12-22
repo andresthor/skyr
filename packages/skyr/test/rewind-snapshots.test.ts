@@ -23,6 +23,8 @@ import {
   diff,
   git,
   gitRepo,
+  hangingGit,
+  isRunning,
   opened,
   put,
   scratchDir,
@@ -214,36 +216,193 @@ test("looking at a submodule does not write to it", async () => {
   expect(listing(join(repo, "nested/.git"))).toEqual(before);
 });
 
-test.each([
-  [
-    "a file nobody may read",
-    (repo: string) => {
-      put(repo, { "secret.txt": "1" });
-      chmodSync(join(repo, "secret.txt"), 0);
-    },
-  ],
-  [
-    "a folder nobody may read",
-    (repo: string) => {
-      put(repo, { "locked/x.txt": "1" });
-      chmodSync(join(repo, "locked"), 0);
-      onTestFinished(() => chmodSync(join(repo, "locked"), 0o700));
-    },
-  ],
-])(
-  "%s leaves the rest saved, and anything missing is unseen",
-  async (_name, spoil) => {
-    const repo = gitRepo("rewind-repo-");
-    spoil(repo);
-    const store = await opened(scratchDir("rewind-agent-"), repo);
-    const a = await store.take();
-    expect(a.partial).toBe(true);
-    put(repo, { "x.txt": "1", "seed.txt": "2" });
-    const later = await changesBetween(store, a, await store.take());
-    expect(later.map(({ path }) => path).sort()).toEqual(["seed.txt", "x.txt"]);
-    expect(unseenBefore(later)).toEqual(["x.txt"]);
-  },
-);
+test("what nobody may read is unseen, and the rest is saved and known", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "secret.txt": "1", "locked/x.txt": "1" });
+  chmodSync(join(repo, "secret.txt"), 0);
+  chmodSync(join(repo, "locked"), 0);
+  onTestFinished(() => chmodSync(join(repo, "locked"), 0o700));
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  chmodSync(join(repo, "secret.txt"), 0o600);
+  chmodSync(join(repo, "locked"), 0o700);
+  put(repo, { "x.txt": "1", "seed.txt": "2" });
+  const later = await changesBetween(store, a, await store.take());
+  expect(later.map(({ path }) => path).sort()).toEqual([
+    "locked/x.txt",
+    "secret.txt",
+    "seed.txt",
+    "x.txt",
+  ]);
+  expect(unseenBefore(later)).toEqual(["locked/x.txt", "secret.txt"]);
+});
+
+test("a saved file that can't be read for a while is unseen then, not unchanged", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { "seed.txt": "changed and longer" });
+  chmodSync(join(repo, "seed.txt"), 0);
+  const b = await store.take();
+  chmodSync(join(repo, "seed.txt"), 0o600);
+  expect(await changesBetween(store, a, b)).toMatchObject([
+    { path: "seed.txt", after: "unseen" },
+  ]);
+  expect(await changesBetween(store, b, await store.take())).toMatchObject([
+    { path: "seed.txt", before: "unseen" },
+  ]);
+});
+
+test("a file `.gitignore` names from now on is not saved any more, in later sessions either", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  put(repo, { ".env": "KEY=" });
+  const first = await opened(agentDir, repo);
+  await first.take();
+  put(repo, { ".gitignore": ".env\n" });
+  const ignored = await first.take();
+  put(repo, { ".env": "KEY=secret" });
+  expect(await first.take()).toMatchObject({ tree: ignored.tree });
+  await first.close();
+  const second = await opened(agentDir, repo);
+  expect(await second.take()).toMatchObject({ tree: ignored.tree });
+  expect(await second.hides(ignored, ".env")).toBe(true);
+});
+
+test("a secret written into a file as `.gitignore` starts to name it never reaches the store", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  put(repo, { ".env": "KEY=" });
+  const store = await opened(agentDir, repo);
+  await store.take();
+  put(repo, { ".gitignore": ".env\n", ".env": "KEY=secret" });
+  await store.take();
+  const secret = git(repo, "hash-object", ".env").trim();
+  expect(await store.missing([secret])).toEqual([secret]);
+});
+
+test("no command a repo's own config names is run, the repo's or a nested one's", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const ran = join(scratchDir("rewind-ran-"), "ran");
+  const nested = join(repo, "nes[t]ed");
+  commitAll(nested, { "work.txt": "1" });
+  for (const dir of [repo, nested]) {
+    const spy = `touch '${ran}'; cat`;
+    put(dir, { ".gitattributes": "* filter=spy\n" });
+    git(dir, "config", "filter.spy.clean", spy);
+    git(dir, "config", "core.fsmonitor", `touch '${ran}'; false`);
+  }
+  put(nested, { "work.txt": "2" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  await store.take();
+  // The first look finds the nested repo; from then on git is told to stay out of it
+  rmSync(ran, { force: true });
+  put(nested, { "work.txt": "3" });
+  await store.take();
+  expect(existsSync(ran)).toBe(false);
+});
+
+test("a repo without a commit inside this one does not stop the saving", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "nested/x.txt": "1" });
+  git(repo, "init", "-q", "nested");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  expect(a.partial).toBeUndefined();
+  put(repo, { "y.txt": "1", "nested/x.txt": "2" });
+  expect(await diff(store, a, await store.take())).toEqual(["+y.txt"]);
+  expect(await store.hides(a, "nested/x.txt")).toBe(true);
+});
+
+test("a snapshot the store lost is an error, not one without changes", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  const gone = { ...a, tree: "1".repeat(40) };
+  await expect(store.changes([[a, gone]])).rejects.toThrow();
+});
+
+test("a name with a newline and what looks like git's own output is one file", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  const name = `x\n${"a".repeat(40)} ${"b".repeat(40)}\ny`;
+  put(repo, { [name]: "1" });
+  const b = await store.take();
+  expect(await diff(store, a, b)).toEqual([`+${name}`]);
+  expect(await store.lines([[a, b]])).toEqual([
+    [{ path: name, added: 1, removed: 0 }],
+  ]);
+});
+
+test("ending a session during the first look stops git and leaves nothing half made", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  const { started } = hangingGit();
+  const ending = new AbortController();
+  const opening = openSnapshots(agentDir, repo, undefined, ending.signal);
+  const outcome = expect(opening).rejects.toThrow();
+  const pid = await started();
+  ending.abort();
+  await outcome;
+  await vi.waitFor(() => expect(isRunning(pid)).toBe(false));
+  const [store = ""] = readdirSync(join(agentDir, "skyr", "rewind"));
+  const left = readdirSync(join(agentDir, "skyr", "rewind", store));
+  expect(left.filter((name) => /index|exclude|slow/.test(name))).toEqual([]);
+});
+
+test("closing stops the git at work and leaves one index for the next session", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  const store = await opened(agentDir, repo);
+  const { started } = hangingGit();
+  const taking = expect(store.take()).rejects.toThrow();
+  const pid = await started();
+  await store.close();
+  await taking;
+  await vi.waitFor(() => expect(isRunning(pid)).toBe(false));
+  const left = readdirSync(join(agentDir, "skyr", "rewind", store.id));
+  expect(left.filter((name) => /index|exclude/.test(name))).toEqual([
+    "seed.index",
+  ]);
+});
+
+test("a repo whose first look took too long is left alone for a day, and says so", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  hangingGit();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const quick = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation(() => timeout(200));
+  onTestFinished(() => quick.mockRestore());
+  const tooBig = (known: boolean) =>
+    expect(openSnapshots(agentDir, repo)).rejects.toMatchObject({
+      message: expect.stringContaining("over a minute"),
+      known,
+    });
+  await tooBig(false);
+  await tooBig(true);
+  quick.mockRestore();
+  vi.unstubAllEnvs();
+  const base = join(agentDir, "skyr", "rewind");
+  const [store = ""] = readdirSync(base);
+  const yesterday = new Date(Date.now() - DAY - 1000);
+  utimesSync(join(base, store, "slow"), yesterday, yesterday);
+  await opened(agentDir, repo);
+});
+
+test("what a stopped git left in the store is removed once it is an hour old", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  const { id } = await opened(agentDir, repo);
+  const objects = join(agentDir, "skyr", "rewind", id, "objects");
+  put(objects, { "pack/tmp_pack_old": "1", "pack/tmp_pack_new": "1" });
+  const before = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(join(objects, "pack/tmp_pack_old"), before, before);
+  await opened(agentDir, repo);
+  expect(readdirSync(join(objects, "pack"))).toEqual(["tmp_pack_new"]);
+});
 
 test("a commit and a stash show in the snapshot's head, an edit does not", async () => {
   const repo = gitRepo("rewind-repo-");
@@ -255,8 +414,14 @@ test("a commit and a stash show in the snapshot's head, an edit does not", async
   heads.push((await store.take()).head);
   git(repo, "commit", "-q", "--allow-empty", "-m", "x");
   heads.push((await store.take()).head);
+  // An older stash going away leaves the newest one, which is all `refs/stash` names
+  put(repo, { "seed.txt": "3" });
+  git(repo, "stash", "push", "-q");
+  heads.push((await store.take()).head);
+  git(repo, "stash", "drop", "-q", "stash@{1}");
+  heads.push((await store.take()).head);
   expect(heads[1]).toBe(heads[0]);
-  expect(new Set(heads).size).toBe(3);
+  expect(new Set(heads).size).toBe(5);
 });
 
 test("a later session joins the store and still sees an edit made in the same second as the last snapshot", async () => {

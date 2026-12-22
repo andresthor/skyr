@@ -99,6 +99,10 @@ export function promptsOf(
       at--;
     const point = own(branch[at]);
     if (point?.type !== "point") return;
+    const start = position.get(branch[at]?.id ?? "") ?? entries.length;
+    // After going back, a prompt that got no point of its own follows an earlier prompt's
+    const first = entries.slice(start).find(isPrompt);
+    if (first?.id !== entry.id) return;
     const next = branch.findIndex((later, j) => j > i && isPrompt(later));
     prompt.files = {
       snapshot: point.snapshot,
@@ -107,10 +111,23 @@ export function promptsOf(
         .map(own)
         .flatMap((r) => (r?.type === "work" ? [r.stretch] : [])),
       since: entries
-        .slice(position.get(branch[at]?.id ?? "") ?? entries.length)
+        .slice(start)
         .map(own)
         .flatMap((r) => (r && r.type !== "point" ? [r.stretch] : [])),
     };
   });
   return found;
+}
+
+/** The latest rewind of the files, on any branch of the chat, when `store` holds it. */
+export function lastRestore(
+  session: Pick<Session, "getEntries">,
+  store: string,
+): Stretch | undefined {
+  const restores = session
+    .getEntries()
+    .map(recordOf)
+    .flatMap((r) => (r?.type === "restore" ? [r] : []));
+  const last = restores.at(-1);
+  return last?.store === store ? last.stretch : undefined;
 }

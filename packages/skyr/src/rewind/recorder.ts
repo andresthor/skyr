@@ -3,11 +3,11 @@
  * of every call that writes. What is not recorded counts as the user's, so when in doubt this
  * records nothing.
  */
-import { realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Stretch } from "./plan.js";
-import type { Snapshot, SnapshotStore } from "./snapshots.js";
+import { type Snapshot, type SnapshotStore, sameState } from "./snapshots.js";
 
 export type RewindRecord =
   | { type: "point"; snapshot: Snapshot }
@@ -57,6 +57,38 @@ async function inRoot(
   return inside.split(sep).join("/");
 }
 
+const wroteOf = (by: Stretch["by"]) => (by === "command" ? [] : by);
+
+/**
+ * The files a command left that hold what it did not write itself: moved in from an ignored
+ * folder or from outside the repo. A rename within the saved files is not one.
+ */
+async function notItsOwn(
+  store: SnapshotStore,
+  from: Snapshot,
+  to: Snapshot,
+): Promise<string[]> {
+  const [changes = []] = await store.changes([[from, to]]);
+  const gone = changes.filter(({ after }) => after === null);
+  const left = changes.filter(
+    ({ after }) =>
+      after !== null && !gone.some(({ before }) => sameState(before, after)),
+  );
+  if (left.length === 0) return [];
+  if (await store.lostHidden(from, to)) return left.map(({ path }) => path);
+  const found: string[] = [];
+  for (const { path, before } of left) {
+    const stats = await lstat(join(store.root, path)).catch(() => undefined);
+    // A move keeps both times; an edit in place keeps only the birth time, 0 where unknown
+    const older =
+      !stats ||
+      stats.mtimeMs < from.at ||
+      (before === null && stats.birthtimeMs > 0 && stats.birthtimeMs < from.at);
+    if (older) found.push(path);
+  }
+  return found;
+}
+
 /**
  * No method throws: the first failure goes to `failed`, and nothing is recorded after it. Calls
  * are handled in the order they come in.
@@ -78,16 +110,13 @@ export function createRecorder(
   let dead = false;
 
   let queue: Promise<void> = Promise.resolve();
+  const stop = (cause: unknown) => {
+    if (dead) return;
+    dead = true;
+    failed(cause);
+  };
   const inTurn = (step: () => Promise<void>) => {
-    queue = queue.then(async () => {
-      if (dead) return;
-      try {
-        await step();
-      } catch (error: unknown) {
-        dead = true;
-        failed(error);
-      }
-    });
+    queue = queue.then(() => (dead ? undefined : step().catch(stop)));
     return queue;
   };
 
@@ -101,18 +130,29 @@ export function createRecorder(
       commandRan ||
       (running && [...open.values()].some((c) => c.writes === "command"));
     const by = command ? "command" : wrote;
-    const failed = unclear;
+    const cutShort = unclear;
     wrote = [];
     unclear = [];
     commandRan = false;
     const to = await store.take();
     last = to;
-    if (from && by.length + failed.length > 0 && from.tree !== to.tree)
+    if (!from) return;
+    if (from.tree === to.tree) {
+      // Only an edit of an ignored file changes something no snapshot shows
+      const hidden = await Promise.all(
+        wroteOf(by).map((p) => store.hides(to, p)),
+      );
+      if (hidden.includes(true)) pending.push({ from, to, by });
+      return;
+    }
+    const doubtful =
+      by === "command" ? await notItsOwn(store, from, to) : cutShort;
+    if (by.length + doubtful.length > 0)
       pending.push({
         from,
         to,
         by,
-        ...(failed.length > 0 ? { unclear: failed } : {}),
+        ...(doubtful.length > 0 ? { unclear: doubtful } : {}),
       });
   }
 
@@ -154,19 +194,33 @@ export function createRecorder(
         if (!editsOpen()) await mark(true);
       }),
     flush: () => inTurn(async () => handOver()),
-    async during(restore) {
-      let result: ReturnType<typeof restore> | undefined;
-      await inTurn(async () => {
-        handOver();
-        const from = await store.take();
-        result = restore();
-        // A failure is the caller's, not the recorder's
-        const done = await result.catch(() => undefined);
-        if (!done) return;
-        const stretch = { from, to: await store.take(), by: done.restored };
-        save({ type: "restore", stretch });
+    during(restore) {
+      const run = queue.then(async () => {
+        try {
+          if (!dead) handOver();
+        } catch (error: unknown) {
+          stop(error);
+        }
+        // Also after a failure: without its record this rewind could not be undone
+        const from = await store.take().catch(stop);
+        const done = await restore();
+        if (from && done.restored.length > 0)
+          await store
+            .take()
+            .then((to) =>
+              save({
+                type: "restore",
+                stretch: { from, to, by: done.restored },
+              }),
+            )
+            .catch(stop);
+        return done;
       });
-      return result ?? restore();
+      queue = run.then(
+        () => {},
+        () => {},
+      );
+      return run;
     },
   };
 }

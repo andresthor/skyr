@@ -1,20 +1,22 @@
 /** What a rewind tells the user, and the note that keeps the model from trusting old contents. */
 import { plural } from "../ui/format.js";
 import { clip, oneLine, quoted, sanitize } from "../ui/text.js";
-import type { Scope } from "./box.js";
 import type { KeptFile } from "./restore.js";
 
-export interface Outcome {
-  scope: Scope;
-  /** The prompt gone back to. */
-  prompt: string;
-  /**
-   * Paths taken back; with `chat`, those that were left changed instead. Undefined when nobody
-   * could look at the files.
-   */
-  files: readonly string[] | undefined;
-  kept: readonly KeptFile[];
-}
+export type Outcome = { kept: readonly KeptFile[] } & (
+  | {
+      scope: "chat";
+      /** Paths left as the agent changed them; undefined when nobody could look. */
+      changed: readonly string[] | undefined;
+    }
+  | {
+      scope: "files" | "both";
+      /** The prompt gone back to. */
+      prompt: string;
+      restored: readonly string[];
+    }
+  | { scope: "undo"; restored: readonly string[] }
+);
 
 const MODEL_FILES = 50;
 const USER_FILES = 4;
@@ -26,11 +28,14 @@ function listed(items: readonly string[], max: number): string {
 }
 
 /** For the user: one line. */
-export function summaryOf({ scope, files = [], kept }: Outcome): string {
-  if (scope === "chat")
-    return files.length > 0
-      ? `rewind: went back in the chat; ${plural(files.length, "changed file")} left as they are`
+export function summaryOf(outcome: Outcome): string {
+  if (outcome.scope === "chat") {
+    const left = outcome.changed?.length ?? 0;
+    return left > 0
+      ? `rewind: went back in the chat; ${plural(left, "changed file")} left as they are`
       : "rewind: went back in the chat";
+  }
+  const { scope, restored, kept } = outcome;
   const stays =
     kept.length > 0
       ? `; left as they are: ${listed(
@@ -41,37 +46,42 @@ export function summaryOf({ scope, files = [], kept }: Outcome): string {
           USER_FILES,
         )}`
       : "";
-  const chat = scope === "both" ? " and the chat" : "";
-  return `rewind: took back ${plural(files.length, "file")}${chat}${stays}`;
+  const files = plural(restored.length, "file");
+  if (scope === "undo")
+    return `rewind: undid the last rewind of ${files}${stays}`;
+  return `rewind: took back ${files}${scope === "both" ? " and the chat" : ""}${stays}`;
 }
 
 /** For the model; undefined when what it remembers still holds. */
-export function noteOf({
-  scope,
-  prompt,
-  files,
-  kept,
-}: Outcome): string | undefined {
+export function noteOf(outcome: Outcome): string | undefined {
   const reread =
     "Read a file again before you rely on what you remember of it.";
-  if (!files)
-    return `The user went back to this point of the conversation. The files were not taken back, so some may have changed after it. ${reread}`;
-  const paths = listed(
-    files.map((path) => quoted(path, 300)),
-    MODEL_FILES,
-  );
+  const names = (paths: readonly string[]) =>
+    listed(
+      paths.map((path) => quoted(path, 300)),
+      MODEL_FILES,
+    );
   const stayed = listed(
-    kept.map(({ path, why }) => `${quoted(path, 300)} (${oneLine(why, 100)})`),
+    outcome.kept.map(
+      ({ path, why }) => `${quoted(path, 300)} (${oneLine(why, 100)})`,
+    ),
     MODEL_FILES,
   );
-  if (scope === "files")
+  if (outcome.scope === "files" || outcome.scope === "undo")
     return [
-      `The user took back your file changes since their message ${quoted(prompt, 200)}. These files are again as they were before it, or gone if you had made them: ${paths || "none"}.`,
+      outcome.scope === "undo"
+        ? `The user undid their last rewind of the files. These files are again as they were right before it, or gone if they were not there then: ${names(outcome.restored) || "none"}.`
+        : `The user took back your file changes since their message ${quoted(outcome.prompt, 200)}. These files are again as they were before it, or gone if you had made them: ${names(outcome.restored) || "none"}.`,
       ...(stayed ? [`These stay as they are now: ${stayed}.`] : []),
       reread,
     ].join("\n");
-  const changed =
-    scope === "chat" ? [paths, stayed].filter(Boolean).join(", ") : stayed;
-  if (!changed) return undefined;
-  return `The user went back to this point of the conversation. Some files were changed after it and were not taken back: ${changed}. ${reread}`;
+  const went = "The user went back to this point of the conversation.";
+  if (outcome.scope === "chat" && !outcome.changed)
+    return `${went} The files were not taken back, so some may have changed after it. ${reread}`;
+  const left =
+    outcome.scope === "chat"
+      ? [names(outcome.changed ?? []), stayed].filter(Boolean).join(", ")
+      : stayed;
+  if (!left) return undefined;
+  return `${went} Some files were changed after it and were not taken back: ${left}. ${reread}`;
 }

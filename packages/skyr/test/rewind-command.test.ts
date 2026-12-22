@@ -1,5 +1,11 @@
 // `/rewind` end to end: a real Pi session, real files, the box's own keys.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   type FauxResponseFactory,
@@ -8,10 +14,12 @@ import {
 } from "@earendil-works/pi-ai";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { beforeAll, expect, test } from "vitest";
+import { beforeAll, expect, test, vi } from "vitest";
 import { type Mounted, panelHost } from "./panel-host.js";
+import { hangingGit, isRunning } from "./rewind.js";
 import { hold, parentSession, textOf } from "./session.js";
 
+const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 const ENTER = "\r";
 
@@ -259,4 +267,78 @@ test("it refuses while the agent works, and before the first prompt", async () =
   expect(s.notices.at(-1)).toContain("the agent is working");
   held.release();
   await run;
+});
+
+test("the last rewind can be undone, and the model learns the files are back", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    expect(box.text()).not.toContain("undo");
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press("2", ENTER);
+  });
+  expect(s.read("a.txt")).toBeUndefined();
+  const said = await s.rewind(async (box) => {
+    box.press(UP, ENTER);
+    await box.shows("goes back");
+    box.press(ENTER);
+  });
+  expect(said).toContain("undid the last rewind of 1 file");
+  expect(s.read("a.txt")).toBe("1");
+  const sent = (await s.nextRequest()).join("\n");
+  expect(sent).toContain("make a");
+  expect(sent).toMatch(/undid their last rewind.*"a\.txt"/s);
+});
+
+test("a rewind to the first prompt, which leaves no prompt to go back to, can be undone", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  for (const text of [undefined, "1"]) {
+    await s.rewind(async (box) => {
+      box.press(ENTER);
+      await box.shows("goes back");
+      box.press(ENTER);
+    });
+    expect(s.read("a.txt")).toBe(text);
+  }
+});
+
+test("ending the session stops the git at work, without a word", async () => {
+  const git = hangingGit();
+  const s = await started(script());
+  const pid = await git.started();
+  await s.session.extensionRunner.emit({
+    type: "session_shutdown",
+    reason: "quit",
+  });
+  await vi.waitFor(() => expect(isRunning(pid)).toBe(false));
+  expect(s.notices).toEqual([]);
+});
+
+// An unhandled rejection ends Pi, and here fails the test run
+test("a failure after the session is gone reaches nobody and breaks nothing", async () => {
+  const git = hangingGit();
+  const s = await started(script());
+  const pid = await git.started();
+  s.session.dispose();
+  git.release();
+  await vi.waitFor(() => expect(isRunning(pid)).toBe(false));
+  await new Promise((done) => setTimeout(done, 200));
+  expect(s.notices).toEqual([]);
+});
+
+test("a repo known to be too big gives no notice at the start, and the box says why", async () => {
+  const s = await started(script());
+  await s.session.prompt("go");
+  const base = join(s.agentDir, "skyr", "rewind");
+  const [store = ""] = readdirSync(base);
+  writeFileSync(join(base, store, "slow"), "");
+  await s.session.reload();
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("again after a day");
+    box.press("\x1b", "\x1b");
+  });
+  expect(s.notices).toEqual([]);
 });

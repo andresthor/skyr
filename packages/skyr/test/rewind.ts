@@ -1,14 +1,16 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { expect, onTestFinished } from "vitest";
+import { expect, onTestFinished, vi } from "vitest";
 import {
   type FileChange,
   openSnapshots,
@@ -90,3 +92,44 @@ export async function diff(
     )
     .sort();
 }
+
+/** Puts a `git` first on the PATH whose `add` hangs until it is stopped, or fails on `release`. */
+export function hangingGit() {
+  const bin = scratchDir("rewind-bin-");
+  const pid = join(bin, "pid");
+  const go = join(bin, "go");
+  const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  writeFileSync(
+    join(bin, "git"),
+    `#!/bin/sh
+case " $* " in
+*" add --all "*)
+  echo $$ > '${pid}'
+  while [ ! -e '${go}' ]; do sleep 0.05; done
+  echo 'fatal: no luck' >&2
+  exit 128;;
+esac
+exec '${real}' "$@"
+`,
+  );
+  chmodSync(join(bin, "git"), 0o755);
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  return {
+    /** The process id of an `add` at work. */
+    async started() {
+      await vi.waitFor(() => expect(readFileSync(pid, "utf8")).toMatch(/\n/));
+      return Number(readFileSync(pid, "utf8"));
+    },
+    release: () => writeFileSync(go, ""),
+  };
+}
+
+export const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};

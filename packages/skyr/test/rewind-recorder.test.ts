@@ -1,5 +1,11 @@
 // Who gets the blame for a change, given the order in which tools begin and end.
-import { symlinkSync } from "node:fs";
+import {
+  renameSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import type { Stretch } from "../src/rewind/plan.js";
@@ -205,4 +211,47 @@ test("a store that stops working is reported once, and no call ever throws", asy
   await r.recorder.point();
   expect(r.failures).toEqual([new Error("disk full")]);
   expect(await r.work()).toEqual([]);
+});
+
+test("a command that moved in an older file, or got rid of an ignored one, can't vouch for what it left", async () => {
+  const r = await recording({ ".gitignore": "*.log\n", "x.log": "1", a: "1" });
+  const outside = join(scratchDir("rewind-outside-"), "old.txt");
+  writeFileSync(outside, "mine");
+  const before = new Date(Date.now() - 60_000);
+  utimesSync(outside, before, before);
+  await r.bash("move");
+  renameSync(outside, join(r.repo, "moved.txt"));
+  renameSync(join(r.repo, "a"), join(r.repo, "b"));
+  put(r.repo, { made: "1" });
+  await r.recorder.end("move", "done");
+  await r.bash("clean");
+  rmSync(join(r.repo, "x.log"));
+  put(r.repo, { made: "2" });
+  await r.recorder.end("clean", "done");
+  await r.recorder.flush();
+  expect(
+    r.records.map((x) => (x.type === "work" ? x.stretch.unclear : [])),
+  ).toEqual([["moved.txt"], ["made"]]);
+});
+
+test("a rewind that wrote nothing is not recorded, so the one before it can still be undone", async () => {
+  const r = await recording();
+  await r.recorder.during(async () => ({ restored: [] }));
+  expect(r.records).toEqual([]);
+});
+
+test("a rewind after a failed snapshot is still recorded once snapshots work again", async () => {
+  const r = await recording({ a: "2" });
+  const { take } = r.store;
+  r.store.take = () => Promise.reject(new Error("too slow"));
+  await r.recorder.point();
+  r.store.take = take;
+  await r.recorder.during(async () => {
+    put(r.repo, { a: "1" });
+    return { restored: ["a"] };
+  });
+  expect(r.failures).toEqual([new Error("too slow")]);
+  expect(r.records).toMatchObject([
+    { type: "restore", stretch: { by: ["a"] } },
+  ]);
 });

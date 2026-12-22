@@ -2,13 +2,13 @@
  * Decides which files a rewind may take back. A file goes back only if every change to it since
  * the agent first touched it was the agent's; whatever is unclear is kept and named.
  */
-import type { FileReturn, KeptFile } from "./restore.js";
+import { type FileReturn, type KeptFile, NOT_FIRST } from "./restore.js";
 import {
   type FileChange,
-  isNested,
   type Sight,
   type Snapshot,
   type SnapshotStore,
+  sameState,
 } from "./snapshots.js";
 
 /** Work of the agent's own, with a snapshot from right before and right after it. */
@@ -20,7 +20,10 @@ export interface Stretch {
    * agent's edits wrote, relative to the root with links resolved.
    */
   by: "command" | readonly string[];
-  /** Paths of edits that failed, and may have written before they did. */
+  /**
+   * Changed paths whose old or new content can't be vouched for: an edit failed after it may have
+   * written, or a command put a file there that is older than the command.
+   */
   unclear?: readonly string[];
 }
 
@@ -72,34 +75,29 @@ interface Track {
   /** What the path held before the first change since the chosen point, whoever made it. */
   start: Sight;
   now: Sight;
-  /** From the agent's first change on. */
-  agent?: { found: Sight; notBefore?: number };
+  /** What it held before the agent's first change. */
+  found?: Sight;
+  byCommand?: true;
+  /** A command that moved HEAD or the stash changed it. */
+  byGit?: true;
+  /** Changed by someone else after the agent's first change; why it stays. */
+  others?: string;
   /** Why nobody can tell what to go back to. */
   unclear?: string;
-  byCommand?: true;
-  /** Changed by someone else after the agent's first change. */
-  others?: true;
+  /** Contents it had that are the user's, or that the agent made out of the user's. */
+  yours: Set<string>;
+  /** Contents the agent's commands left in it; its edits copy nothing. */
+  left: Set<string>;
 }
 
-const same = (a: Sight, b: Sight) =>
-  a === b ||
-  (a !== null &&
-    b !== null &&
-    a !== "unseen" &&
-    b !== "unseen" &&
-    a.mode === b.mode &&
-    a.oid === b.oid);
+/** Many unrelated files are empty, and nothing is lost with one. */
+const EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+const oidOf = (at: Sight) =>
+  at === null || at === "unseen" || at.oid === EMPTY ? undefined : at.oid;
 
-/**
- * Whether a file that appears in `changes` is one that went missing in them under another name:
- * git and `mv` keep a file's birth time, so a plain rename looks older than the work.
- */
-function isRename(changes: readonly FileChange[], made: Sight): boolean {
-  return changes.some(
-    ({ before, after }) =>
-      after === null && made !== null && same(before, made),
-  );
-}
+const ELSEWHERE = "it may have come from outside the saved files";
+const BY_GIT = "a command that also ran git changed it";
+const NOT_SEEN = "it was ignored or unreadable for a while";
 
 /**
  * Plans the way back from `now` to `start`. `stretches` are all the agent's since `start`, on any
@@ -107,7 +105,7 @@ function isRename(changes: readonly FileChange[], made: Sight): boolean {
  * What happened between them, and in any stretch that is missing, counts as the user's.
  */
 export async function planRewind(
-  store: Pick<SnapshotStore, "changes" | "lostHidden">,
+  store: Pick<SnapshotStore, "changes" | "hides">,
   start: Snapshot,
   stretches: readonly Stretch[],
   now: Snapshot,
@@ -122,61 +120,162 @@ export async function planRewind(
   spans.push({ pair: [reached, now] });
 
   const tracks = new Map<string, Track>();
+  const unsaved = new Set<string>();
+  /** Per command: the paths that went away in it, and those it made or changed. */
+  const moves: { gone: FileChange[]; made: FileChange[] }[] = [];
   const found = await store.changes(spans.map(({ pair }) => pair));
   for (const [i, { pair, work }] of spans.entries()) {
     const changes = found[i] ?? [];
-    const command = work?.by === "command";
-    const lostHidden =
-      command &&
-      changes.some(({ before }) => before === null) &&
-      (await store.lostHidden(...pair));
     for (const { path, before, after } of changes) {
-      const track = tracks.get(path) ?? { start: before, now: after };
+      const track = tracks.get(path) ?? {
+        start: before,
+        now: after,
+        yours: new Set([oidOf(before)].filter((oid) => oid !== undefined)),
+        left: new Set(),
+      };
       tracks.set(path, track);
       track.now = after;
-      const cutShort = work?.unclear?.includes(path) === true;
-      const agents = work !== undefined && (isAgents(work, path) || cutShort);
-      if (agents && command) track.byCommand = true;
-      if (agents && !track.agent)
-        track.agent = {
-          found: before,
-          ...(isRename(changes, after) ? {} : { notBefore: pair[0].at }),
-        };
-      else if (!agents && track.agent) track.others = true;
-      if (!track.agent) continue;
-      if (cutShort) track.unclear ??= "an edit of it was cut short";
-      if (isNested(before) || isNested(after))
-        track.unclear ??= "it is a repo of its own";
-      if (before === "unseen" || after === "unseen")
-        track.unclear ??= "it was ignored or unreadable for a while";
-      if (before === null && lostHidden && !isRename(changes, after))
-        track.unclear ??=
-          "an ignored file went away as it came, so it may be that one";
+      const uncertain = work?.unclear?.includes(path) === true;
+      const byAgent = work && (isAgents(work, path) || uncertain);
+      const oid = oidOf(after);
+      if (oid !== undefined) {
+        if (byAgent && work.by === "command") track.left.add(oid);
+        if (!byAgent || uncertain || track.yours.size > 0) track.yours.add(oid);
+      }
+      if (byAgent) {
+        if (track.found === undefined) track.found = before;
+        if (work.by === "command") track.byCommand = true;
+        if (uncertain)
+          track.unclear ??=
+            work.by === "command" ? ELSEWHERE : "an edit of it was cut short";
+      } else {
+        if (work) track.byGit = true;
+        if (track.found !== undefined)
+          track.others ??= work ? BY_GIT : "changed since, not by the agent";
+      }
+      if (
+        track.found !== undefined &&
+        (before === "unseen" || after === "unseen")
+      )
+        track.unclear ??= NOT_SEEN;
     }
+    if (work?.by === "command")
+      moves.push({
+        gone: changes.filter(({ after }) => after === null),
+        made: changes.filter(({ after }) => after !== null),
+      });
+    else
+      for (const path of work?.by ?? [])
+        if (
+          !changes.some((change) => change.path === path) &&
+          (await store.hides(pair[1], path))
+        )
+          unsaved.add(path);
+  }
+
+  // What was in a file that stays may live on in one the agent made of it, by a copy or a move, so
+  // that one stays too, and so on
+  const stays = (track: Track | undefined) =>
+    track?.others !== undefined || track?.unclear !== undefined;
+  const keepFor = (path: string, holders: Iterable<Track | undefined>) => {
+    let kept = false;
+    for (const track of holders) {
+      if (!track || track.found === undefined || stays(track)) continue;
+      track.unclear = `it may hold what was in ${path}`;
+      kept = true;
+    }
+    return kept;
+  };
+  for (let spread = true; spread; ) {
+    spread = false;
+    for (const [path, file] of tracks) {
+      if (!stays(file)) continue;
+      const holds = ({ left }: Track) =>
+        [...left].some((o) => file.yours.has(o) && o !== oidOf(file.now));
+      if (keepFor(path, [...tracks.values()].filter(holds))) spread = true;
+    }
+    for (const { gone, made } of moves)
+      for (const { path, before } of gone) {
+        // Moved and changed at once: it could be in any of them
+        if (
+          stays(tracks.get(path)) &&
+          !made.some(({ after }) => sameState(after, before)) &&
+          keepFor(
+            path,
+            made.map((file) => tracks.get(file.path)),
+          )
+        )
+          spread = true;
+      }
   }
 
   const plan: RewindPlan = { back: [], kept: [] };
-  for (const [path, track] of tracks) {
-    const { agent, start: first, now: last } = track;
-    if (!agent) {
-      if (first !== "unseen" && last !== "unseen" && !same(first, last))
-        plan.kept.push({ path, why: "changed, not by the agent" });
+  for (const [path, { start: first, now: last, ...track }] of tracks) {
+    if (track.found === undefined) {
+      if (first !== "unseen" && last !== "unseen" && !sameState(first, last))
+        plan.kept.push({
+          path,
+          why: track.byGit ? BY_GIT : "changed, not by the agent",
+        });
       continue;
     }
-    const { found: before, notBefore } = agent;
-    if (before !== "unseen" && same(before, last)) continue;
-    if (track.others)
-      plan.kept.push({ path, why: "changed since, not by the agent" });
-    else if (track.unclear !== undefined)
-      plan.kept.push({ path, why: track.unclear });
-    else if (before !== "unseen" && last !== "unseen")
+    if (track.found !== "unseen" && sameState(track.found, last)) continue;
+    const why = track.others ?? track.unclear;
+    if (why !== undefined) plan.kept.push({ path, why });
+    else if (track.found !== "unseen" && last !== "unseen")
       plan.back.push({
         path,
-        before,
+        before: track.found,
         after: last,
-        ...(notBefore === undefined ? {} : { notBefore }),
         byCommand: track.byCommand === true,
       });
   }
+  for (const path of unsaved)
+    if (!tracks.has(path))
+      plan.kept.push({
+        path,
+        why: "ignored or unreadable, so it was never saved",
+      });
   return plan;
+}
+
+/**
+ * Plans the way back over a restore: each file it wrote returns to what it replaced, unless it
+ * changed again by `now`, whoever did that.
+ */
+export async function planUndo(
+  store: Pick<SnapshotStore, "changes">,
+  { from, to, by }: Stretch,
+  now: Snapshot,
+): Promise<RewindPlan> {
+  const [undone = [], since = []] = await store.changes([
+    [to, from],
+    [to, now],
+  ]);
+  const changed = new Set(since.map(({ path }) => path));
+  const plan: RewindPlan = { back: [], kept: [] };
+  /** A file that would have come back stays away, so its content may only be under another name. */
+  let stuck = false;
+  for (const { path, before: left, after: earlier } of undone) {
+    if (by === "command" || !by.includes(path)) continue;
+    const why = changed.has(path)
+      ? "changed since that rewind"
+      : left === "unseen" || earlier === "unseen"
+        ? NOT_SEEN
+        : undefined;
+    if (why !== undefined) {
+      plan.kept.push({ path, why });
+      if (earlier !== null) stuck = true;
+    } else if (left !== "unseen" && earlier !== "unseen")
+      plan.back.push({ path, before: earlier, after: left, byCommand: false });
+  }
+  if (!stuck) return plan;
+  const deletes = plan.back.filter(({ before }) => before === null);
+  return {
+    back: plan.back.filter(({ before }) => before !== null),
+    kept: [
+      ...plan.kept,
+      ...deletes.map(({ path }) => ({ path, why: NOT_FIRST })),
+    ],
+  };
 }

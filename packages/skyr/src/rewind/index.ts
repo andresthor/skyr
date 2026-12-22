@@ -13,17 +13,18 @@ import type { PiModule } from "../pi.js";
 import { canDraw } from "../ui/caps.js";
 import { describeCause, oneLine } from "../ui/text.js";
 import { type Choice, openRewindBox } from "./box.js";
-import { planRewind, sizesOf } from "./plan.js";
+import { planRewind, planUndo, type RewindPlan, sizesOf } from "./plan.js";
 import { createRecorder, type Recorder } from "./recorder.js";
 import { restoreFiles } from "./restore.js";
 import {
   ENTRY,
+  lastRestore,
   type PromptPoint,
   promptsOf,
   recordOf,
   type StoredRecord,
 } from "./session.js";
-import { openSnapshots, type SnapshotStore } from "./snapshots.js";
+import { openSnapshots, type SnapshotStore, TooBigError } from "./snapshots.js";
 import { noteOf, type Outcome, summaryOf } from "./words.js";
 
 const NOTE_TYPE = "skyr-rewind-note";
@@ -51,6 +52,8 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
   let opening: Promise<void> | undefined;
   /** Why no files are saved, once that is known. */
   let off: string | undefined;
+  /** Aborted when the session ends, so no git outlives it. */
+  let ending = new AbortController();
 
   /** Waits for the first look at the files, but not for long. */
   async function opened(): Promise<void> {
@@ -65,12 +68,18 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
 
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode !== "tui") return;
+    const { signal } = ending;
     const failed = (cause: unknown) => {
+      if (signal.aborted) return;
       off = oneLine(describeCause(cause), 200);
-      ctx.ui.notify(
-        `skyr: rewind saves no files from here on: ${off}`,
-        "warning",
-      );
+      try {
+        ctx.ui.notify(
+          `skyr: rewind saves no files from here on: ${off}`,
+          "warning",
+        );
+      } catch {
+        // The session is gone, and nobody is left to tell
+      }
     };
     const record = (store: SnapshotStore) =>
       createRecorder(
@@ -88,23 +97,30 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       piModule.getAgentDir(),
       ctx.cwd,
       recordedStore(ctx),
+      signal,
     ).then(
       (store) => {
-        if (opening !== mine) return;
+        if (signal.aborted) return store?.close();
         if (store) saving = { store, recorder: record(store) };
         else off = "this is not a git repo";
       },
       (error: unknown) => {
-        if (opening === mine) failed(error);
+        if (error instanceof TooBigError && error.known) off = error.message;
+        else failed(error);
       },
     );
     opening = mine;
   });
 
-  pi.on("session_shutdown", () => {
+  pi.on("session_shutdown", async () => {
+    const was = { opening, store: saving?.store };
+    ending.abort();
+    ending = new AbortController();
     saving = undefined;
     opening = undefined;
     off = undefined;
+    await was.opening;
+    await was.store?.close();
   });
 
   // Fires before the prompt is stored, for one typed while the agent works too
@@ -133,15 +149,35 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
   pi.on("turn_end", () => saving?.recorder.flush());
   pi.on("agent_settled", () => saving?.recorder.flush());
 
-  async function plan(store: SnapshotStore, { files }: PromptPoint) {
-    if (!files) throw new Error("they were not saved for this prompt");
-    const now = await store.take();
-    const found = await planRewind(store, files.snapshot, files.since, now);
+  /** `found`, once the store still holds all it needs. */
+  async function checked(
+    store: SnapshotStore,
+    found: RewindPlan,
+  ): Promise<RewindPlan> {
     const lost = await store.missing(
       found.back.flatMap(({ before }) => (before ? [before.oid] : [])),
     );
     if (lost.length > 0) throw new Error("their saved content is gone");
     return found;
+  }
+
+  async function plan(store: SnapshotStore, { files }: PromptPoint) {
+    if (!files) throw new Error("they were not saved for this prompt");
+    const now = await store.take();
+    return checked(
+      store,
+      await planRewind(store, files.snapshot, files.since, now),
+    );
+  }
+
+  /** Takes the planned files back; what could not go joins those the plan keeps. */
+  async function restore(plan: RewindPlan | undefined, cwd: string) {
+    if (!plan || !saving) throw new Error("they are no longer saved");
+    const { store, recorder } = saving;
+    const done = await recorder.during(() =>
+      restoreFiles(store, plan.back, cwd),
+    );
+    return { restored: done.restored, kept: [...plan.kept, ...done.kept] };
   }
 
   async function goBack(
@@ -154,7 +190,7 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       throw new Error("the agent started working meanwhile; nothing changed");
     const cwd = await realpath(ctx.cwd);
     // The chat first: another extension may refuse it, and then nothing has changed
-    if (scope !== "files") {
+    if (prompt && scope !== "files") {
       const { cancelled } = await ctx.navigateTree(prompt.id);
       if (cancelled) {
         ctx.ui.notify(
@@ -164,28 +200,21 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
         return;
       }
     }
-    const back = plan?.back ?? [];
-    const files = plan && back.map(({ path }) => path);
-    const kept = plan?.kept ?? [];
-    let outcome: Outcome = { scope, prompt: prompt.text, files, kept };
+    let outcome: Outcome = {
+      scope: "chat",
+      changed: plan?.back.map(({ path }) => path),
+      kept: plan?.kept ?? [],
+    };
     let failure = "";
-    if (scope !== "chat" && saving) {
-      const { store, recorder } = saving;
+    if (!prompt) outcome = { scope: "undo", ...(await restore(plan, cwd)) };
+    else if (scope !== "chat")
       try {
-        const done = await recorder.during(() =>
-          restoreFiles(store, back, cwd),
-        );
-        outcome = {
-          ...outcome,
-          files: done.restored,
-          kept: [...kept, ...done.kept],
-        };
+        const done = await restore(plan, cwd);
+        outcome = { scope, prompt: prompt.text, ...done };
       } catch (error: unknown) {
         if (scope === "files") throw error;
-        outcome = { ...outcome, scope: "chat" };
         failure = `, because the files could not be taken back: ${oneLine(describeCause(error), 200)}`;
       }
-    }
     const note = noteOf(outcome);
     if (note)
       pi.sendMessage(
@@ -194,7 +223,7 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       );
     ctx.ui.notify(
       summaryOf(outcome) + failure,
-      failure || (scope !== "chat" && outcome.kept.length > 0)
+      failure || (outcome.scope !== "chat" && outcome.kept.length > 0)
         ? "warning"
         : "info",
     );
@@ -212,7 +241,9 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
       await saving?.recorder.flush();
       const store = saving?.store;
       const prompts = promptsOf(ctx.sessionManager, store?.id);
-      if (prompts.length === 0) return refuse("no prompt to go back to yet");
+      const undoable = store && lastRestore(ctx.sessionManager, store.id);
+      if (prompts.length === 0 && !undoable)
+        return refuse("no prompt to go back to yet");
       const choice = await openRewindBox(ctx.ui, pi.getThinkingLevel(), {
         prompts,
         ...(store
@@ -228,6 +259,15 @@ export function registerRewind(pi: ExtensionAPI, piModule: PiModule): void {
         },
         plan: (prompt) =>
           store ? plan(store, prompt) : Promise.reject(new Error("not saved")),
+        ...(undoable
+          ? {
+              undo: async () =>
+                checked(
+                  store,
+                  await planUndo(store, undoable, await store.take()),
+                ),
+            }
+          : {}),
       });
       if (!choice) return;
       try {

@@ -3,9 +3,11 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -117,8 +119,9 @@ test("a folder with files the snapshot never saw is not removed or replaced", as
   });
   put(it.repo, { "y/my.log": "mine" });
   const { restored, kept } = await it.back();
-  expect(restored).toEqual(["y/in.txt"]);
-  expect(kept.map((k) => k.path)).toEqual(["y"]);
+  // Where "y" can't come back, the agent's file may be all that is left of it
+  expect(restored).toEqual([]);
+  expect(kept.map((k) => k.path)).toEqual(["y", "y/in.txt"]);
   expect(it.read("y/my.log")).toBe("mine");
 });
 
@@ -173,11 +176,17 @@ test("when the store lost any content, nothing is touched", async () => {
   expect(it.read("new.txt")).toBe("2");
 });
 
-test("a file older than the work it seems to come from is kept, since it was moved here", async () => {
-  const it = await edited({}, (repo) => put(repo, { "new.txt": "1" }));
-  const returns = it.changes.map((c) => ({ ...c, notBefore: Date.now() + 1 }));
-  const { restored, kept } = await restoreFiles(it.store, returns, it.repo);
-  expect(restored).toEqual([]);
-  expect(kept.map((k) => k.path)).toEqual(["new.txt"]);
-  expect(it.read("new.txt")).toBe("1");
+test("when a file can't come back, nothing is deleted: its content may be under the new name", async () => {
+  const it = await edited({ "locked/a.txt": "1", "b.txt": "1" }, (repo) => {
+    renameSync(join(repo, "locked/a.txt"), join(repo, "moved.txt"));
+    put(repo, { "b.txt": "2" });
+  });
+  const locked = join(it.repo, "locked");
+  mkdirSync(locked, { recursive: true });
+  chmodSync(locked, 0o500);
+  onTestFinished(() => chmodSync(locked, 0o700));
+  const { restored, kept } = await it.back();
+  expect(restored).toEqual(["b.txt"]);
+  expect(kept.map((k) => k.path)).toEqual(["locked/a.txt", "moved.txt"]);
+  expect(it.read("moved.txt")).toBe("1");
 });

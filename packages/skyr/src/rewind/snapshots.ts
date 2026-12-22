@@ -6,8 +6,10 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFile,
   chmod,
   copyFile,
+  lstat,
   mkdir,
   mkdtemp,
   readdir,
@@ -26,6 +28,9 @@ import { errnoOf } from "../errno.js";
 /** How long new sessions join a store, and how long an unused one is kept. */
 const STORE_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
 const TAKE_LIMIT_MS = 5_000;
+const UNFINISHED_AGE_MS = 60 * 60 * 1000;
+/** How long a repo whose first look took too long is left alone. */
+const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
 /** The first snapshot of a big repo hashes every file; it runs before anyone waits for it. */
 const FIRST_LIMIT_MS = 60_000;
 
@@ -35,13 +40,13 @@ export interface Snapshot {
   tree: string;
   /** Blob id of the list of paths that were on disk but ignored, or in a repo without a commit. */
   hidden: string;
-  /** The repo's HEAD commit and newest stash; empty in a repo with neither. */
+  /** The repo's HEAD commit and every stash; empty in a repo with neither. */
   head: string;
   /** Git could not read everything, so any path missing here may have been on disk. */
   partial?: true;
 }
 
-/** A file as a snapshot holds it: git's mode (`100644`, `100755`, `120000`, `160000`) and blob id. */
+/** A file as a snapshot holds it: git's mode (`100644`, `100755`, `120000`) and blob id. */
 export interface FileState {
   mode: string;
   oid: string;
@@ -52,6 +57,15 @@ export interface FileState {
  * something may have been: the path was ignored, in a nested repo, or git could not read it.
  */
 export type Sight = FileState | null | "unseen";
+
+export const sameState = (a: Sight, b: Sight): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a !== "unseen" &&
+    b !== "unseen" &&
+    a.mode === b.mode &&
+    a.oid === b.oid);
 
 /** `path` is relative to the root, `/`-separated. */
 export interface FileChange {
@@ -78,13 +92,20 @@ export interface SnapshotStore {
   take(): Promise<Snapshot>;
   /** What differs between the two snapshots of each pair, in the order given. */
   changes(pairs: readonly [Snapshot, Snapshot][]): Promise<FileChange[][]>;
-  /** Whether something ignored at `from` is gone at `to`: a file new at `to` may be what it was. */
+  /**
+   * Whether something ignored at `from` is neither ignored at `to` nor on disk: what a file holds
+   * at `to` may be what that was.
+   */
   lostHidden(from: Snapshot, to: Snapshot): Promise<boolean>;
   /** The lines added and removed per path between the snapshots of each pair; 0 for a binary file. */
   lines(pairs: readonly [Snapshot, Snapshot][]): Promise<FileLines[][]>;
   /** Which of `oids` the store does not hold. */
   missing(oids: readonly string[]): Promise<string[]>;
   blob(oid: string): Promise<Buffer>;
+  /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
+  hides(snapshot: Snapshot, path: string): Promise<boolean>;
+  /** Stops whatever git is doing and leaves one index behind for the next session. */
+  close(): Promise<void>;
 }
 
 interface GitCall {
@@ -118,11 +139,16 @@ function git(args: readonly string[], call: GitCall) {
         if (!error || (typeof code === "number" && call.accept?.includes(code)))
           return resolve({ stdout, stderr });
         const verb = args.find((arg) => /^[a-z]+(-[a-z]+)*$/.test(arg));
-        reject(
-          new Error(`git ${verb}: ${stderr || error.message}`, {
-            cause: error,
-          }),
-        );
+        const fail = () =>
+          reject(
+            new Error(`git ${verb}: ${stderr || error.message}`, {
+              cause: error,
+            }),
+          );
+        // An aborted git may still be finishing a write to its index
+        if (child.pid && child.exitCode === null && child.signalCode === null)
+          child.once("exit", fail);
+        else fail();
       },
     );
     // A git that ends before reading its input breaks the pipe; its exit code tells the story
@@ -135,6 +161,20 @@ const textOf = ({ stdout }: { stdout: Buffer }) => stdout.toString().trim();
 
 /** The records of git's `-z` output. */
 const records = (out: Buffer) => out.toString().split("\0").filter(Boolean);
+
+/** In the user's repo: what it tracks although ignored. A repo's own config may name a monitor to run. */
+const LIST_TRACKED_IGNORED = [
+  ...["-c", "core.fsmonitor=false", "ls-files", "--cached", "--ignored"],
+  ...["--exclude-standard", "-z"],
+];
+
+const LIST_STASHES = [
+  ...["-c", "log.showSignature=false", "stash", "list", "--format=%H"],
+];
+
+const LIST_KNOWN_IGNORED = [
+  ...["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"],
+];
 
 const LIST_IGNORED = [
   ...["ls-files", "--others", "--ignored", "--exclude-standard"],
@@ -154,7 +194,7 @@ const readOr = async (path: string, fallback: string) => {
 };
 
 /** Everything skyr needs to know of the user's repo; undefined outside a git work tree. */
-async function readRepo(cwd: string) {
+async function readRepo(cwd: string, signal: AbortSignal) {
   let lines: string[];
   try {
     const { stdout } = await git(
@@ -165,7 +205,7 @@ async function readRepo(cwd: string) {
         "--git-path",
         "info/exclude",
       ],
-      { cwd },
+      { cwd, signal },
     );
     lines = stdout.toString().trimEnd().split("\n");
   } catch (error: unknown) {
@@ -176,6 +216,7 @@ async function readRepo(cwd: string) {
   const [top = "", exclude = ""] = lines;
   const configured = await git(["config", "--type=path", "core.excludesFile"], {
     cwd,
+    signal,
     accept: [1],
   });
   const xdg = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -186,18 +227,7 @@ async function readRepo(cwd: string) {
     isAbsolute(global) ? await readOr(global, "") : "",
     await readOr(exclude, ""),
   ].join("\n");
-  const listed = await git(
-    [
-      "ls-files",
-      "--cached",
-      "--ignored",
-      "--exclude-standard",
-      "-z",
-      "--full-name",
-      ":/",
-    ],
-    { cwd },
-  );
+  const listed = await git(LIST_TRACKED_IGNORED, { cwd: top, signal });
   return {
     root: await realpath(top),
     excludes,
@@ -212,6 +242,18 @@ async function sweep(base: string): Promise<void> {
     const used = await stat(dir).catch(() => undefined);
     if (used && Date.now() - used.mtimeMs > STORE_LIFE_MS)
       await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** Removes what a git stopped halfway left in the store; a younger file may be another session's. */
+async function sweepUnfinished(store: string): Promise<void> {
+  const objects = join(store, "objects");
+  for (const name of await readdir(objects, { recursive: true })) {
+    if (!/(^|\/)tmp_[^/]*$/.test(name)) continue;
+    const path = join(objects, name);
+    const made = await stat(path).catch(() => undefined);
+    if (made && Date.now() - made.mtimeMs > UNFINISHED_AGE_MS)
+      await rm(path, { force: true });
   }
 }
 
@@ -255,15 +297,31 @@ async function seedIndex(store: string, index: string): Promise<void> {
   for (const name of await readdir(store)) {
     if (!name.endsWith(".index")) continue;
     const path = join(store, name);
-    const { mtimeMs } = await stat(path);
-    if (!latest || mtimeMs > latest.mtimeMs) latest = { path, mtimeMs };
+    const mtimeMs = (await stat(path).catch(() => undefined))?.mtimeMs;
+    if (mtimeMs !== undefined && mtimeMs > (latest?.mtimeMs ?? 0))
+      latest = { path, mtimeMs };
   }
   if (!latest) return;
-  await copyFile(latest.path, index);
+  try {
+    await copyFile(latest.path, index);
+  } catch (error: unknown) {
+    // Another session that just ended renamed it; all files are hashed again then
+    if (errnoOf(error) === "ENOENT") return;
+    throw error;
+  }
   // Git compares a file by content when it is no older than the index; a fresh mtime on the copy
   // would hide an edit made in the same instant as the original was written
   const seconds = Math.floor(latest.mtimeMs / 1000);
   await utimes(index, seconds, seconds);
+}
+
+/** The first look at a repo took too long, now or (`known`) less than a day ago. */
+export class TooBigError extends Error {
+  constructor(readonly known: boolean) {
+    super(
+      "the first look at this repo took over a minute; skyr tries again after a day",
+    );
+  }
 }
 
 /**
@@ -271,14 +329,16 @@ async function seedIndex(store: string, index: string): Promise<void> {
  * stores nobody used for 14 days. `id` asks for the store an earlier session recorded; when that
  * one is gone, or belongs to another repo or worktree, the returned `id` differs. The first store
  * of a big repo can take up to a minute to open. Undefined outside a git work tree: there, no
- * `.gitignore` says what must not be copied. Throws when git or the agent dir fails.
+ * `.gitignore` says what must not be copied. Throws when git or the agent dir fails, or `signal`
+ * aborts. A repo that proved too big throws `TooBigError` at once for a day.
  */
 export async function openSnapshots(
   agentDir: string,
   cwd: string,
   id?: string,
+  signal: AbortSignal = new AbortController().signal,
 ): Promise<SnapshotStore | undefined> {
-  const repo = await readRepo(cwd);
+  const repo = await readRepo(cwd, signal);
   if (!repo) return undefined;
   const { root } = repo;
   const base = join(agentDir, "skyr", "rewind");
@@ -288,6 +348,11 @@ export async function openSnapshots(
   const storeId = await findStore(base, root, id);
   const store = join(base, storeId);
   await utimes(store, new Date(), new Date());
+  const slow = join(store, "slow");
+  const slowSince = await stat(slow).catch(() => undefined);
+  if (slowSince && Date.now() - slowSince.mtimeMs < SLOW_RETRY_MS)
+    throw new TooBigError(true);
+  await sweepUnfinished(store);
 
   const session = randomUUID();
   const index = join(store, `${session}.index`);
@@ -300,6 +365,7 @@ export async function openSnapshots(
   await writeFile(excludes, repo.excludes + ownRule);
   await seedIndex(store, index);
 
+  const closing = new AbortController();
   const run = (
     args: readonly string[],
     call: Omit<GitCall, "cwd" | "env"> = {},
@@ -314,6 +380,9 @@ export async function openSnapshots(
         .concat(args),
       {
         ...call,
+        signal: AbortSignal.any(
+          [call.signal, signal, closing.signal].filter((s) => s !== undefined),
+        ),
         cwd: root,
         env: {
           GIT_DIR: store,
@@ -321,69 +390,106 @@ export async function openSnapshots(
           GIT_INDEX_FILE: index,
           // Else looking at a submodule rewrites its index, which is in the repo's own .git
           GIT_OPTIONAL_LOCKS: "0",
+          GIT_LITERAL_PATHSPECS: "1",
           GIT_CONFIG_GLOBAL: "/dev/null",
           GIT_CONFIG_NOSYSTEM: "1",
         },
       },
     );
 
-  // `add --all` skips an ignored file even where the user's repo tracks it
-  if (repo.trackedIgnored.length > 0)
-    await run(["update-index", "--add", "--remove", "-z", "--stdin"], {
-      input: joined(repo.trackedIgnored),
-    });
+  const forget = async (paths: readonly string[], limit: AbortSignal) => {
+    if (paths.length === 0) return;
+    await run(
+      [
+        ...["rm", "-r", "-f", "-q", "--cached", "--ignore-unmatch"],
+        ...["--pathspec-from-file=-", "--pathspec-file-nul"],
+      ],
+      { signal: limit, input: joined(paths) },
+    );
+  };
+  const knownNested = new Set<string>();
 
   /**
-   * Brings the index up to date with the files. `complete` is whether git could read them all;
-   * `unborn` lists nested repos without a commit, which git can't record.
+   * Brings the index up to date with the files. `hidden` are paths on disk that git could not
+   * save, folders with a slash; `complete` is false when it could not name them all.
    */
-  async function addAll(signal: AbortSignal) {
-    const { stderr } = await run(["add", "--all", "--ignore-errors"], {
-      signal,
-      accept: [1],
+  async function addAll(limit: AbortSignal) {
+    // Git goes on saving a file it knows after a `.gitignore` names it; a secret must not be
+    const ignored = await run(LIST_KNOWN_IGNORED, { signal: limit });
+    const tracked = new Set(repo?.trackedIgnored);
+    await forget(
+      records(ignored.stdout).filter((path) => !tracked.has(path)),
+      limit,
+    );
+    const add = () =>
+      run(["add", "--all", "--ignore-errors"], { signal: limit, accept: [1] });
+    // A file that goes away while git looks at it can fail the whole command
+    const { stderr } = await add().catch((error: unknown) => {
+      if (limit.aborted || signal.aborted || closing.signal.aborted)
+        throw error;
+      return add();
     });
-    const unborn: string[] = [];
-    let complete = true;
-    for (const line of stderr.split("\n")) {
-      const [, path] =
-        /^error: '(.+)\/' does not have a commit checked out$/.exec(line) ?? [];
-      if (path !== undefined) unborn.push(path);
-      else if (line && !/^(warning: adding embedded|hint:)/.test(line))
-        complete = false;
-    }
-    // Git leaves what it knew of the folder's files as it was, blind to any later change
-    if (unborn.length > 0)
-      await run(
-        ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ...unborn],
-        {
-          signal,
-        },
+    const { complete, hidden, nested } = readComplaints(stderr);
+    const entries = await run(["ls-files", "--stage", "-z"], { signal: limit });
+    for (const entry of records(entries.stdout))
+      if (entry.startsWith("160000 "))
+        nested.push(entry.slice(entry.indexOf("\t") + 1));
+    // Git would run a nested repo's own commands to look inside, so it is told not to
+    const found = nested.filter((path) => !knownNested.has(path));
+    if (found.length > 0)
+      await appendFile(
+        excludes,
+        found.map((p) => `/${p.replace(/[\\*?[\]]/g, "\\$&")}/\n`).join(""),
       );
-    return { complete, unborn };
+    for (const path of found) knownNested.add(path);
+    // What git knew of these would stay as it was, blind to any later change
+    await forget([...hidden, ...nested], limit);
+    // A `.gitignore` that lets folders back in outranks the line above, so git may not list them
+    return {
+      complete,
+      hidden: [...hidden, ...nested.map((path) => `${path}/`)],
+    };
   }
-  await addAll(AbortSignal.timeout(FIRST_LIMIT_MS));
+
+  const giveUp = async () => {
+    closing.abort();
+    await rm(index, { force: true });
+    await rm(excludes, { force: true });
+  };
+  const first = AbortSignal.timeout(FIRST_LIMIT_MS);
+  try {
+    // `add --all` skips an ignored file even where the user's repo tracks it
+    if (repo.trackedIgnored.length > 0)
+      await run(["update-index", "--add", "--remove", "-z", "--stdin"], {
+        input: joined(repo.trackedIgnored),
+      });
+    await addAll(first);
+  } catch (error: unknown) {
+    await giveUp();
+    if (!first.aborted) throw error;
+    await writeFile(slow, "");
+    throw new TooBigError(false);
+  }
 
   let hidden: { paths: Buffer; oid: string } | undefined;
   async function take(): Promise<Snapshot> {
     const at = Date.now();
-    const signal = AbortSignal.timeout(TAKE_LIMIT_MS);
+    const limit = AbortSignal.timeout(TAKE_LIMIT_MS);
     try {
-      const { complete, unborn } = await addAll(signal);
-      const [tree, ignored, head] = await Promise.all([
-        run(["write-tree"], { signal }),
-        run(LIST_IGNORED, { signal }),
-        git(["rev-parse", "--revs-only", "HEAD", "refs/stash"], {
-          cwd: root,
-          signal,
-        }),
+      const { complete, hidden: unread } = await addAll(limit);
+      const [tree, ignored, commit, stashes] = await Promise.all([
+        run(["write-tree"], { signal: limit }),
+        run(LIST_IGNORED, { signal: limit }),
+        git(["rev-parse", "--revs-only", "HEAD"], { cwd: root, signal: limit }),
+        git(LIST_STASHES, { cwd: root, signal: limit }),
       ]);
       const paths = Buffer.concat([
         ignored.stdout,
-        Buffer.from(joined(unborn.map((path) => `${path}/`))),
+        Buffer.from(joined(unread)),
       ]);
       if (!hidden?.paths.equals(paths)) {
         const saved = await run(["hash-object", "-w", "--stdin"], {
-          signal,
+          signal: limit,
           input: paths,
         });
         hidden = { paths, oid: textOf(saved) };
@@ -394,11 +500,13 @@ export async function openSnapshots(
         at,
         tree: textOf(tree),
         hidden: hidden.oid,
-        head: textOf(head).replace("\n", " "),
+        head: createHash("sha256")
+          .update(`${textOf(commit)}\n${textOf(stashes)}`)
+          .digest("hex"),
         ...(complete ? {} : { partial: true as const }),
       };
     } catch (error: unknown) {
-      if (!signal.aborted) throw error;
+      if (!limit.aborted) throw error;
       throw new Error(
         `saving the files of ${root} took over ${TAKE_LIMIT_MS / 1000} s`,
         { cause: error },
@@ -419,27 +527,24 @@ export async function openSnapshots(
   const blob = async (oid: string) =>
     (await run(["cat-file", "blob", oid])).stdout;
 
-  /** Tells the paths a snapshot lacks but may have been on disk, given the changes to or from it. */
-  async function hiddenIn(
-    { hidden, partial }: Snapshot,
-    changes: readonly FileChange[],
-    side: "before" | "after",
-  ): Promise<(path: string) => boolean> {
-    if (partial) return () => true;
-    if (changes.every((change) => change[side] !== null)) return () => false;
-    // A nested repo is one entry of its own; where it stays one, its files never show up here
-    const nested = changes.filter(({ [side]: at }) => isNested(at));
-    const names = new Set([
-      ...records(await blob(hidden)),
-      ...nested.map(({ path }) => `${path}/`),
-    ]);
-    return (path) => {
-      if (names.has(path)) return true;
-      // An ignored folder is listed as itself with a slash, without what is in it
-      for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1))
-        if (names.has(path.slice(0, i + 1))) return true;
-      return false;
-    };
+  const hiddenLists = new Map<string, Promise<Set<string>>>();
+  const listOf = (oid: string) => {
+    let list = hiddenLists.get(oid);
+    if (!list) {
+      list = blob(oid).then((paths) => new Set(records(paths)));
+      hiddenLists.set(oid, list);
+    }
+    return list;
+  };
+
+  async function hides({ hidden, partial }: Snapshot, path: string) {
+    if (partial) return true;
+    const names = await listOf(hidden);
+    if (names.has(path)) return true;
+    // An ignored folder is listed as itself with a slash, without what is in it
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1))
+      if (names.has(path.slice(0, i + 1))) return true;
+    return false;
   }
 
   let last: Promise<unknown> = Promise.resolve();
@@ -453,23 +558,31 @@ export async function openSnapshots(
     },
     async changes(pairs) {
       const found = byPair(await compare("--raw", pairs), pairs, readChange);
-      return Promise.all(
-        found.map(async (changes, i) => {
-          const [from, to] = pairs[i] as [Snapshot, Snapshot];
-          const hidBefore = await hiddenIn(from, changes, "before");
-          const hidAfter = await hiddenIn(to, changes, "after");
-          return changes.map(({ path, before, after }) => ({
+      const sight = async (at: Snapshot, path: string, state: Sight) =>
+        state ?? ((await hides(at, path)) ? "unseen" : null);
+      const seen: FileChange[][] = [];
+      for (const [i, [from, to]] of pairs.entries()) {
+        const changes: FileChange[] = [];
+        for (const { path, before, after } of found[i] ?? [])
+          changes.push({
             path,
-            before: before ?? (hidBefore(path) ? "unseen" : null),
-            after: after ?? (hidAfter(path) ? "unseen" : null),
-          }));
-        }),
-      );
+            before: await sight(from, path, before),
+            after: await sight(to, path, after),
+          });
+        seen.push(changes);
+      }
+      return seen;
     },
     async lostHidden(from, to) {
       if (from.hidden === to.hidden) return false;
-      const left = new Set(records(await blob(to.hidden)));
-      return records(await blob(from.hidden)).some((path) => !left.has(path));
+      const left = await listOf(to.hidden);
+      for (const path of await listOf(from.hidden))
+        if (
+          !left.has(path) &&
+          !(await lstat(join(root, path)).catch(() => undefined))
+        )
+          return true;
+      return false;
     },
     lines: async (pairs) =>
       byPair(await compare("--numstat", pairs), pairs, (record) => {
@@ -491,12 +604,43 @@ export async function openSnapshots(
         .map((line) => line.slice(0, -" missing".length));
     },
     blob,
+    hides,
+    async close() {
+      closing.abort();
+      await last.catch(() => undefined);
+      await rm(excludes, { force: true });
+      await rename(index, join(store, "seed.index")).catch(() => undefined);
+    },
   };
 }
 
-/** A repo inside the repo, which git stores as a commit id and not as its files. */
-export const isNested = (at: Sight): boolean =>
-  at !== null && at !== "unseen" && at.mode === "160000";
+/**
+ * What `git add` could not save, by its own words (always English here). A line this does not
+ * know makes the answer incomplete.
+ */
+function readComplaints(stderr: string) {
+  const hidden: string[] = [];
+  const nested: string[] = [];
+  let complete = true;
+  for (const line of stderr.split("\n")) {
+    const path = (pattern: RegExp) => pattern.exec(line)?.[1];
+    const unborn = path(/^error: '(.+)\/' does not have a commit checked out$/);
+    const folder = path(/^warning: could not open directory '(.+\/)': /);
+    const file =
+      path(/^error: unable to index file '(.+)'$/) ??
+      path(/^(?!error: |warning: |fatal: )(.+): Permission denied$/);
+    if (unborn !== undefined) nested.push(unborn);
+    else if (folder !== undefined) hidden.push(folder);
+    else if (file !== undefined) hidden.push(file);
+    // The first names a file the next line names again; the others are advice
+    else if (
+      line &&
+      !/^(error: open\(|warning: adding embedded|hint:)/.test(line)
+    )
+      complete = false;
+  }
+  return { complete, hidden, nested };
+}
 
 const stateOf = (mode: string, oid: string): FileState | null =>
   mode === "000000" ? null : { mode, oid };
@@ -513,6 +657,9 @@ function readChange(record: string, next: () => string): FileChange {
   };
 }
 
+/** The line that leads a pair's records. */
+const PAIR = /^([0-9a-f]{40} [0-9a-f]{40})\n/;
+
 /**
  * Splits what `diff-tree --stdin -z` prints by pair. `read` is handed each record, and a way to
  * take the field after it.
@@ -528,14 +675,23 @@ function byPair<T>(
   for (let i = 0; i < fields.length; i++) {
     // The line naming a pair ends in a newline, not a NUL, so the next record carries it, along
     // with those of any pairs before it that had no changes
-    const lines = (fields[i] ?? "").split("\n");
-    const record = lines.pop() ?? "";
-    for (const pair of lines) {
+    let record = fields[i] ?? "";
+    for (
+      let pair = PAIR.exec(record)?.[1];
+      pair;
+      pair = PAIR.exec(record)?.[1]
+    ) {
       current = [];
       found.set(pair, current);
+      record = record.slice(pair.length + 1);
     }
     if (!record) continue;
     current.push(read(record, () => fields[++i] ?? ""));
   }
-  return pairs.map(([a, b]) => found.get(`${a.tree} ${b.tree}`) ?? []);
+  return pairs.map(([a, b]) => {
+    const items = found.get(`${a.tree} ${b.tree}`);
+    // Git names a pair even without changes, and skips one whose tree it lacks
+    if (!items) throw new Error("a snapshot is missing from the store");
+    return items;
+  });
 }

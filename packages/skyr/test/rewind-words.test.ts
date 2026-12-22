@@ -6,7 +6,7 @@ test("a path in the reason a file was kept can't act on the terminal", () => {
   const outcome = {
     scope: "both" as const,
     prompt: HOSTILE,
-    files: [HOSTILE],
+    restored: [HOSTILE],
     kept: [{ path: HOSTILE, why: `${HOSTILE} is not a folder any more` }],
   };
   expectInert([summaryOf(outcome)], 10_000);

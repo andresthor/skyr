@@ -152,3 +152,13 @@ test("lines that differ only by a final newline are not called indented differen
     "Closest lines:\n2│foo();",
   );
 });
+
+test("a newText cut inside a word, or beside an oldText too long to place, is not called applied", async () => {
+  const long = Array.from({ length: 45 }, (_, i) => `const v${i} = ${i};`);
+  const [cut, big] = await errors(
+    edit("a", "  item.amount -= 1000;", "  if (n > item.amou"),
+    edit("b", long.join("\n"), "  item.amount -= n;\n}"),
+  );
+  expect(cut).not.toContain("already applied");
+  expect(big).not.toContain("already applied");
+});

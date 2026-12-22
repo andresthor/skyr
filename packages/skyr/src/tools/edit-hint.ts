@@ -92,7 +92,7 @@ function sourceOf(file: string): Source {
 function closest({ lines, have }: Source, old: string): Stretch | undefined {
   const wanted = old.replace(/\n$/, "").split("\n").map(lineOf);
   const telling = wanted.filter((line) => line.text !== "").length;
-  if (telling === 0 || wanted.length > MAX_OLD_LINES) return undefined;
+  if (telling === 0) return undefined;
   let best = { start: 0, score: 0 };
   for (let start = 0; start < Math.max(1, have.length); start++) {
     let score = 0;
@@ -134,6 +134,10 @@ function closest({ lines, have }: Source, old: string): Stretch | undefined {
   };
 }
 
+/** Whether a match starting or ending at `at` cuts a word in two. */
+const splitsWord = (text: string, at: number): boolean =>
+  /\w\w/.test(text.slice(Math.max(0, at - 1), at + 1));
+
 /** Where the replacement already is, when it is in the file once. */
 function appliedAt(
   file: string,
@@ -145,6 +149,8 @@ function appliedAt(
     return undefined;
   const at = file.indexOf(next);
   if (at === -1 || file.indexOf(next, at + 1) !== -1) return undefined;
+  if (splitsWord(file, at) || splitsWord(file, at + next.length))
+    return undefined;
   return {
     start: file.slice(0, at).split("\n").length - 1,
     length: next.replace(/\n$/, "").split("\n").length,
@@ -161,6 +167,9 @@ function hintOne(
   oldText: string,
   newText: string,
 ): string | undefined {
+  // Too long to place, so nothing says the missed text is not still there
+  if (oldText.replace(/\n$/, "").split("\n").length > MAX_OLD_LINES)
+    return undefined;
   const near = closest(source, oldText);
   const done = appliedAt(whole, comparable(oldText), comparable(newText));
   if (

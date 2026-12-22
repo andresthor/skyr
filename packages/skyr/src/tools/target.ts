@@ -18,7 +18,13 @@ export function targetOf(raw: unknown, cwd: string): string | undefined {
     .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
     .replace(/^@/, "");
   if (path === "") return undefined;
-  if (path.startsWith("file://")) return fileURLToPath(path);
+  if (path.startsWith("file://")) {
+    try {
+      return fileURLToPath(path);
+    } catch {
+      return undefined; // A URL with a host names no file here
+    }
+  }
   if (path === "~" || path.startsWith("~/"))
     return join(homedir(), path.slice(1));
   return resolve(cwd, path);

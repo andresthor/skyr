@@ -6,6 +6,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { registerAdvisor } from "./advisor/index.js";
 import { registerAskUser } from "./ask-user/index.js";
 import { registerBtw } from "./btw/index.js";
+import { registerChanges } from "./changes/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
 import { registerContext } from "./context/index.js";
@@ -72,6 +73,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerPeers(pi, self, steps);
   const saving = registerSaving(pi, piModule);
   registerRewind(pi, piModule, saving);
+  registerChanges(pi, piModule, saving);
 }
 
 export default async function skyr(pi: ExtensionAPI): Promise<void> {

@@ -337,3 +337,131 @@ test("when the stash can't be read, what a command left may be from it", async (
   expect(r.failures).toEqual([]);
   expect(r.records).toMatchObject([{ stretch: { unclear: ["made"] } }]);
 });
+
+/** One session of calls and your saves; with `looking`, with a look after every step. */
+async function played(looking: boolean) {
+  const r = await recording({ a: "1", mine: "1" });
+  const steps = [
+    () => r.recorder.point(),
+    () => r.bash("run"),
+    async () => put(r.repo, { made: "1" }),
+    () => r.recorder.end("run", "done"),
+    async () => put(r.repo, { mine: "2" }),
+    () => r.edit("e", "a"),
+    async () => put(r.repo, { a: "2" }),
+    () => r.recorder.end("e", "done"),
+    () => r.edit("f", "a"),
+    async () => put(r.repo, { a: "3" }),
+    () => r.recorder.end("f", "failed"),
+    () => r.edit("g", "a"),
+    async () => put(r.repo, { a: "mine" }),
+    () => r.recorder.end("g", "refused"),
+    () => r.edit("h", "made"),
+    () => r.edit("i", "a", true),
+    async () => put(r.repo, { made: "2", a: "4" }),
+    () => r.recorder.end("h", "done"),
+    () => r.recorder.end("i", "done"),
+    () => r.recorder.point(),
+  ];
+  for (const step of steps) {
+    await step();
+    if (looking) await r.recorder.look();
+  }
+  await r.recorder.flush();
+  // Only the times, and with them the commit in `head`, differ between two repos
+  return JSON.parse(
+    JSON.stringify(r.records, (key, value) =>
+      key === "at" || key === "head" ? undefined : value,
+    ),
+  );
+}
+
+test("looking changes nothing of what is recorded, whatever is under way", async () => {
+  expect(await played(true)).toEqual(await played(false));
+});
+
+/** The work a look reports, as `work` does for what was recorded. */
+async function looked(r: Awaited<ReturnType<typeof recording>>) {
+  const { now, stretches } = await r.recorder.look();
+  return {
+    now,
+    work: await Promise.all(
+      stretches.map(async ({ from, to, by }) => ({
+        by,
+        changed: await diff(r.store, from, to),
+      })),
+    ),
+  };
+}
+
+test("a look counts what an open command has changed as the agent's, up to now", async () => {
+  const r = await recording({ a: "1" });
+  await r.recorder.point();
+  await r.bash("run");
+  put(r.repo, { a: "2" });
+  const { now, work } = await looked(r);
+  expect(work).toEqual([{ by: "command", changed: ["~a"] }]);
+  expect(await diff(r.store, now, await r.store.take())).toEqual([]);
+});
+
+test("a look counts the paths of open edits, and of those done beside them", async () => {
+  const r = await recording({ a: "1", b: "1", mine: "1" });
+  await r.edit("a", "a");
+  await r.edit("b", "b", true);
+  put(r.repo, { a: "2", mine: "2" });
+  await r.recorder.end("a", "done");
+  put(r.repo, { b: "2" });
+  expect((await looked(r)).work).toEqual([
+    { by: ["a", "b"], changed: ["~a", "~b", "~mine"] },
+  ]);
+});
+
+test("between calls a look adds nothing to the work already done", async () => {
+  const r = await recording({ a: "1" });
+  await r.edit("a", "a");
+  put(r.repo, { a: "2" });
+  await r.recorder.end("a", "done");
+  put(r.repo, { a: "mine" });
+  expect((await looked(r)).work).toEqual([{ by: ["a"], changed: ["~a"] }]);
+  await r.recorder.flush();
+  expect((await looked(r)).work).toEqual([]);
+});
+
+test("work handed over after a look is not yet among the records when the look answers", async () => {
+  const r = await recording({ a: "1" });
+  await r.edit("a", "a");
+  put(r.repo, { a: "2" });
+  await r.recorder.end("a", "done");
+  const look = r.recorder.look();
+  const flushed = r.recorder.flush();
+  const { stretches } = await look;
+  expect([stretches.length, r.records.length]).toEqual([1, 0]);
+  await flushed;
+  expect(r.records.length).toBe(1);
+});
+
+test("a look that can't take a snapshot fails alone: recording goes on", async () => {
+  const r = await recording({ a: "1" });
+  const { take } = r.store;
+  r.store.take = () => Promise.reject(new Error("too slow"));
+  await expect(r.recorder.look()).rejects.toThrow("too slow");
+  r.store.take = take;
+  await r.edit("a", "a");
+  put(r.repo, { a: "2" });
+  await r.recorder.end("a", "done");
+  expect(await r.work()).toEqual([{ by: ["a"], changed: ["~a"] }]);
+  expect(r.failures).toEqual([]);
+});
+
+test("after a failure a look still gives the work recorded before it", async () => {
+  const r = await recording({ a: "1" });
+  await r.edit("a", "a");
+  put(r.repo, { a: "2" });
+  await r.recorder.end("a", "done");
+  const { take } = r.store;
+  r.store.take = () => Promise.reject(new Error("too slow"));
+  await r.bash("run");
+  r.store.take = take;
+  put(r.repo, { a: "3" });
+  expect((await looked(r)).work).toEqual([{ by: ["a"], changed: ["~a"] }]);
+});

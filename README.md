@@ -38,6 +38,7 @@ the TypeScript source directly, so there is nothing to build.
 - **`ask_user`** — questions with options in place of the input editor, up to four at once, with a Review tab and a receipt that survives a resume.
 - **`/btw`** — ask a side question, also while the agent works; the answer opens in a box and never enters the conversation.
 - **`/rewind`** — go back to an earlier prompt with the files as they were then, shell changes included; a file you edited since stays as it is and is named.
+- **`/changes`** — every file changed this session, by the agent's tools, by a shell command or by you, each with its diff.
 - **Sessions you can find again** — a session names itself after its first task, and one left for over an hour opens with two lines: what was done and what comes next.
 - **`/context`** — what fills the context window, part by part, down to each context file and tool.
 - **Dictation** — `ctrl+space` dictates into the input editor: interims follow the cursor as ghost text, commits land at the cursor, and text is never auto-sent.
@@ -88,6 +89,7 @@ What changes on your screen:
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
 | Rewind | `/rewind` takes the files, the chat or both back to an earlier prompt, and lists every file first | [docs/rewind.md](docs/rewind.md) |
+| Changes | `/changes` lists the files changed this session under who changed them; Enter shows the diff | [docs/changes.md](docs/changes.md) |
 | Session names | a short name after the first finished task, never over one you gave | [docs/session-names.md](docs/session-names.md) |
 | Recap | two lines when you open a session left for over an hour | [docs/recap.md](docs/recap.md) |
 | Context | `/context` shows the total and an estimate for each part | [docs/context.md](docs/context.md) |

@@ -51,6 +51,12 @@ export interface Recorder {
   /** Hands over the work recorded so far; between turns, so no entry lands among tool results. */
   flush(): Promise<void>;
   /**
+   * A snapshot of now, with the agent's work not handed over yet; what open calls have changed so
+   * far counts as its work. Records nothing. Read the work handed over right after awaiting this:
+   * until then none of `stretches` is among it. Throws when the snapshot fails.
+   */
+  look(): Promise<{ now: Snapshot; stretches: Stretch[] }>;
+  /**
    * Runs `restore`, which is about to take `files` back. First it saves them as they are and
    * records that, so the restore can be undone even if Pi dies halfway; throws without running
    * `restore` when that fails. Throws what `restore` throws.
@@ -135,8 +141,8 @@ async function notItsOwn(
 }
 
 /**
- * No method throws: the first failure goes to `failed`, and nothing is recorded after it. Calls
- * are handled in the order they come in.
+ * Only `look` and `during` throw. The first failure to record goes to `failed`, and nothing is
+ * recorded after it. Calls are handled in the order they come in.
  */
 export function createRecorder(
   store: SnapshotStore,
@@ -164,41 +170,75 @@ export function createRecorder(
     queue = queue.then(() => (dead ? undefined : step().catch(stop)));
     return queue;
   };
+  /** Like `inTurn`, but for a step whose failure is the caller's and stops nothing. */
+  const queued = <T>(step: () => Promise<T>): Promise<T> => {
+    const run = queue.then(step);
+    queue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  };
 
   const editsOpen = () =>
     [...open.values()].some(({ writes }) => writes !== "command");
 
   /** `running`: whether the open calls may be at work, and not still waiting to start. */
+  const commandSoFar = (running: boolean) =>
+    commandRan ||
+    (running && [...open.values()].some((c) => c.writes === "command"));
+
+  /** The agent's work from `from` to `to`; undefined where none of it shows. */
+  async function stretchOf(
+    from: Snapshot,
+    to: Snapshot,
+    by: Stretch["by"],
+    cutShort: string[],
+  ): Promise<Stretch | undefined> {
+    if (from.tree === to.tree) {
+      // Only an edit of an ignored file changes something no snapshot shows
+      const hidden = await Promise.all(
+        wroteOf(by).map((p) => store.hides(to, p)),
+      );
+      return hidden.includes(true) ? { from, to, by } : undefined;
+    }
+    const doubtful =
+      by === "command" ? await notItsOwn(store, from, to) : cutShort;
+    if (by.length + doubtful.length === 0) return undefined;
+    return {
+      from,
+      to,
+      by,
+      ...(doubtful.length > 0 ? { unclear: doubtful } : {}),
+    };
+  }
+
   async function mark(running: boolean): Promise<void> {
     const from = last;
-    const command =
-      commandRan ||
-      (running && [...open.values()].some((c) => c.writes === "command"));
-    const by = command ? "command" : wrote;
+    const by = commandSoFar(running) ? "command" : wrote;
     const cutShort = unclear;
     wrote = [];
     unclear = [];
     commandRan = false;
     const to = await store.take();
     last = to;
-    if (!from) return;
-    if (from.tree === to.tree) {
-      // Only an edit of an ignored file changes something no snapshot shows
-      const hidden = await Promise.all(
-        wroteOf(by).map((p) => store.hides(to, p)),
-      );
-      if (hidden.includes(true)) pending.push({ from, to, by });
-      return;
+    const stretch = from && (await stretchOf(from, to, by, cutShort));
+    if (stretch) pending.push(stretch);
+  }
+
+  /** The work since the last mark, as a mark made now would record it, but keeping the mark. */
+  async function unmarked(to: Snapshot): Promise<Stretch | undefined> {
+    const busy = open.size + wrote.length + unclear.length > 0 || commandRan;
+    // A dead recorder no longer learns what ends, so its open calls say nothing
+    if (dead || !last || !busy) return undefined;
+    if (commandSoFar(true)) return stretchOf(last, to, "command", []);
+    const writing = [];
+    for (const { writes } of open.values()) {
+      if (writes === "command") continue;
+      const path = await inRoot(writes.path, cwd, store.root);
+      if (path !== undefined) writing.push(path);
     }
-    const doubtful =
-      by === "command" ? await notItsOwn(store, from, to) : cutShort;
-    if (by.length + doubtful.length > 0)
-      pending.push({
-        from,
-        to,
-        by,
-        ...(doubtful.length > 0 ? { unclear: doubtful } : {}),
-      });
+    return stretchOf(last, to, [...wrote, ...writing], [...unclear]);
   }
 
   const handOver = () => {
@@ -239,8 +279,14 @@ export function createRecorder(
         if (!editsOpen()) await mark(true);
       }),
     flush: () => inTurn(async () => handOver()),
-    during(files, restore) {
-      const run = queue.then(async () => {
+    look: () =>
+      queued(async () => {
+        const now = await store.take();
+        const stretch = await unmarked(now);
+        return { now, stretches: [...pending, ...(stretch ? [stretch] : [])] };
+      }),
+    during: (files, restore) =>
+      queued(async () => {
         if (!dead) handOver();
         const from = await store.take();
         const replaced = files.flatMap(({ after }) =>
@@ -266,12 +312,6 @@ export function createRecorder(
           )
           .catch(stop);
         return done;
-      });
-      queue = run.then(
-        () => {},
-        () => {},
-      );
-      return run;
-    },
+      }),
   };
 }

@@ -5,6 +5,7 @@
 import { findHolders, oidOf } from "./holders.js";
 import type { FileReturn, KeptFile } from "./restore.js";
 import {
+  type FileChange,
   type Sight,
   type Snapshot,
   type SnapshotStore,
@@ -38,6 +39,16 @@ export interface BackFile extends FileReturn {
 export interface RewindPlan {
   back: BackFile[];
   kept: KeptFile[];
+}
+
+export interface ChangedPath {
+  path: string;
+  /** As the chosen point found it. */
+  before: Sight;
+  /** As it is now. */
+  after: Sight;
+  /** `git` is a command of the agent's that also moved HEAD or the stash; `others` is not it. */
+  by: "agent" | "both" | "git" | "others";
 }
 
 /**
@@ -93,6 +104,81 @@ interface Track {
   othersAt: number;
 }
 
+/** What changed over one of the agent's stretches, or over the time between two. */
+interface Span {
+  /** The stretch's end, or the next one's start. */
+  end: Snapshot;
+  /** Absent between stretches. */
+  work?: Stretch;
+  changes: readonly FileChange[];
+}
+
+/** The time from `start` to `now`, cut at the ends of `stretches`, which are oldest first. */
+async function spansOf(
+  store: Pick<SnapshotStore, "changes">,
+  start: Snapshot,
+  stretches: readonly Stretch[],
+  now: Snapshot,
+): Promise<Span[]> {
+  const spans: { pair: [Snapshot, Snapshot]; work?: Stretch }[] = [];
+  let reached = start;
+  for (const work of stretches) {
+    spans.push({ pair: [reached, work.from] });
+    spans.push({ pair: [work.from, work.to], work });
+    reached = work.to;
+  }
+  spans.push({ pair: [reached, now] });
+  const found = await store.changes(spans.map(({ pair }) => pair));
+  return spans.map(({ pair, work }, i) => ({
+    end: pair[1],
+    ...(work ? { work } : {}),
+    changes: found[i] ?? [],
+  }));
+}
+
+/** The agent's, or perhaps: a stretch that can't vouch for a path still counts it as its work. */
+const byAgentIn = (work: Stretch, path: string): boolean =>
+  isAgents(work, path) || work.unclear?.includes(path) === true;
+
+/** Every path that differs between `start` and `now`, and who changed it since; sorted by path. */
+export async function changedSince(
+  store: Pick<SnapshotStore, "changes">,
+  start: Snapshot,
+  stretches: readonly Stretch[],
+  now: Snapshot,
+): Promise<ChangedPath[]> {
+  const seen = new Map<
+    string,
+    { before: Sight; after: Sight; by: Set<"agent" | "git" | "others"> }
+  >();
+  for (const { work, changes } of await spansOf(store, start, stretches, now))
+    for (const { path, before, after } of changes) {
+      const file = seen.get(path) ?? { before, after, by: new Set() };
+      seen.set(path, file);
+      file.after = after;
+      file.by.add(
+        work && byAgentIn(work, path)
+          ? "agent"
+          : work && work.from.head !== work.to.head
+            ? "git"
+            : "others",
+      );
+    }
+  return [...seen]
+    .filter(([, { before, after }]) => !sameState(before, after))
+    .map(([path, { before, after, by }]): ChangedPath => {
+      const who = by.has("agent")
+        ? by.has("others")
+          ? "both"
+          : "agent"
+        : by.has("others")
+          ? "others"
+          : "git";
+      return { path, before, after, by: who };
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
 const ELSEWHERE = "it may have come from outside the saved files";
 const BY_GIT = "a command that also ran git changed it";
 const NOT_SEEN = "it was ignored or unreadable for a while";
@@ -108,20 +194,10 @@ export async function planRewind(
   stretches: readonly Stretch[],
   now: Snapshot,
 ): Promise<RewindPlan> {
-  const spans: { pair: [Snapshot, Snapshot]; work?: Stretch }[] = [];
-  let reached = start;
-  for (const work of stretches) {
-    spans.push({ pair: [reached, work.from] });
-    spans.push({ pair: [work.from, work.to], work });
-    reached = work.to;
-  }
-  spans.push({ pair: [reached, now] });
-
   const tracks = new Map<string, Track>();
   const unsaved = new Set<string>();
-  const found = await store.changes(spans.map(({ pair }) => pair));
-  for (const [i, { pair, work }] of spans.entries()) {
-    const changes = found[i] ?? [];
+  const spans = await spansOf(store, start, stretches, now);
+  for (const [i, { end, work, changes }] of spans.entries()) {
     for (const { path, before, after } of changes) {
       const track = tracks.get(path) ?? {
         start: before,
@@ -134,7 +210,7 @@ export async function planRewind(
       tracks.set(path, track);
       track.now = after;
       const uncertain = work?.unclear?.includes(path) === true;
-      const byAgent = work && (isAgents(work, path) || uncertain);
+      const byAgent = work && byAgentIn(work, path);
       track.removed = byAgent === true && after === null;
       // What the agent made of the user's work counts too, as it was when it went away
       const held =
@@ -167,7 +243,7 @@ export async function planRewind(
       for (const path of work.by)
         if (
           !changes.some((change) => change.path === path) &&
-          (await store.hides(pair[1], path))
+          (await store.hides(end, path))
         )
           unsaved.add(path);
   }

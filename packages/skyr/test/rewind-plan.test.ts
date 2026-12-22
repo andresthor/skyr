@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
+import { changedSince } from "../src/rewind/plan.js";
 import { commitAll, git, put, scratchDir } from "./rewind.js";
 import { session } from "./rewind-play.js";
 
@@ -505,4 +506,86 @@ test("a line of a file you deleted keeps one of the agent's new files, not all t
   const { back, kept } = await s.rewind();
   expect(back).toHaveLength(2);
   expect(kept).toHaveLength(2);
+});
+
+/** Who `changedSince` says changed each file, from the start of the session on. */
+async function changed(s: Awaited<ReturnType<typeof session>>, from = 0) {
+  const start = s.stretches[from]?.from ?? (await s.store.take());
+  const found = await changedSince(
+    s.store,
+    start,
+    s.stretches.slice(from),
+    await s.store.take(),
+  );
+  return found.map(({ path, by }) => `${path} ${by}`);
+}
+
+test("every file that differs is listed by path, with who changed it", async () => {
+  const s = await session({ a: "1", both: "1", mine: "1", same: "1" });
+  const start = await s.point();
+  put(s.repo, { mine: "2" });
+  await s.edits({ a: "2", both: "2", same: "2" }, { meanwhile: { new: "1" } });
+  put(s.repo, { both: "3" });
+  await s.runs(() => put(s.repo, { same: "1", made: "1" }));
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found.map(({ path, by }) => `${path} ${by}`)).toEqual([
+    "a agent",
+    "both both",
+    "made agent",
+    "mine others",
+    "new others",
+  ]);
+  const [a, , made] = found;
+  expect([a?.before, a?.after]).toEqual([
+    expect.objectContaining({ mode: "100644" }),
+    expect.objectContaining({ mode: "100644" }),
+  ]);
+  expect(made?.before).toBeNull();
+});
+
+test("a command that moved HEAD counts as git, unless the agent or someone else changed the file too", async () => {
+  const s = await session({ edited: "1", saved: "1", git: "1" });
+  const start = await s.point();
+  await s.edits({ edited: "2" });
+  put(s.repo, { saved: "2" });
+  await s.runs(() => {
+    put(s.repo, { git: "2", edited: "3", saved: "3" });
+    git(s.repo, "add", ".");
+    git(s.repo, "commit", "-qm", "moved");
+  });
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found.map(({ path, by }) => `${path} ${by}`)).toEqual([
+    "edited agent",
+    "git git",
+    "saved others",
+  ]);
+});
+
+test("what an edit that failed may have written counts as the agent's", async () => {
+  const s = await session({ a: "1" });
+  await s.edits({ a: "2" }, { how: "failed" });
+  expect(await changed(s)).toEqual(["a agent"]);
+});
+
+test("a file that became ignored is still listed, as not saved", async () => {
+  const s = await session({ a: "1" });
+  const start = await s.point();
+  await s.runs(() => put(s.repo, { ".gitignore": "a\n" }));
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found.find(({ path }) => path === "a")?.after).toBe("unseen");
 });

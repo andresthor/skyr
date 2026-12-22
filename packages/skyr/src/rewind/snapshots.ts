@@ -103,6 +103,12 @@ export interface SnapshotStore {
   lostHidden(from: Snapshot, to: Snapshot): Promise<boolean>;
   /** The lines added and removed per path between the snapshots of each pair; 0 for a binary file. */
   lines(pairs: readonly [Snapshot, Snapshot][]): Promise<FileLines[][]>;
+  /**
+   * Git's unified diff of the file at `path`, taken literally, with 3 lines of context; "" when it
+   * is the same in both. A file that became a link, or back, gives two diffs. Throws when it takes over 5 s or
+   * is over 4 MiB.
+   */
+  patch(from: Snapshot, to: Snapshot, path: string): Promise<string>;
   /** Which of `oids` the store does not hold. */
   missing(oids: readonly string[]): Promise<string[]>;
   blob(oid: string): Promise<Buffer>;
@@ -572,6 +578,31 @@ export async function openSnapshots(
       })
     ).stdout;
 
+  async function patch(from: Snapshot, to: Snapshot, path: string) {
+    const limit = AbortSignal.timeout(TAKE_LIMIT_MS);
+    try {
+      const { stdout } = await run(
+        [
+          ...["diff-tree", "-p", "-r", "-U3", "--no-renames", "--no-color"],
+          ...["--no-ext-diff", "--no-textconv", from.tree, to.tree, "--", path],
+        ],
+        { signal: limit },
+      );
+      if (stdout.length > TEXT_LIMIT) throw new Error("it is over 4 MB");
+      // A folder that had the file's name, or has it now, matches too; its files come after
+      const sections = stdout.toString().split(/^(?=diff --git )/m);
+      const header = (section: string) => section.split("\n", 1)[0];
+      return sections
+        .filter((s) => header(s) === header(sections[0] ?? ""))
+        .join("");
+    } catch (error: unknown) {
+      if (!limit.aborted) throw error;
+      throw new Error(`comparing ${path} took over ${TAKE_LIMIT_MS / 1000} s`, {
+        cause: error,
+      });
+    }
+  }
+
   const blob = async (oid: string) =>
     (await run(["cat-file", "blob", oid])).stdout;
 
@@ -716,6 +747,7 @@ export async function openSnapshots(
           removed: Number(removed) || 0,
         };
       }),
+    patch,
     async missing(oids) {
       const found = await sizes(oids);
       return found.flatMap(([oid, state]) =>

@@ -1,6 +1,5 @@
 // `/rewind` end to end: a real Pi session, real files, the box's own keys.
 import {
-  existsSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -8,84 +7,18 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import {
-  type FauxResponseFactory,
-  fauxAssistantMessage,
-  fauxToolCall,
-} from "@earendil-works/pi-ai";
-import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { beforeAll, expect, test, vi } from "vitest";
-import { type Mounted, panelHost } from "./panel-host.js";
 import { hangingGit, isRunning } from "./rewind.js";
-import { hold, parentSession, textOf } from "./session.js";
+import { bash, edit, script, started, write } from "./rewind-live.js";
+import { hold } from "./session.js";
 
 const UP = "\x1b[A";
 const DOWN = "\x1b[B";
 const ENTER = "\r";
 
 beforeAll(() => initTheme("dark"));
-
-const edit = (path: string, oldText: string, newText: string) =>
-  fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
-const write = (path: string, content: string) =>
-  fauxToolCall("write", { path, content });
-const bash = (command: string) => fauxToolCall("bash", { command });
-
-/** `steps` in order: calls make a turn, `undefined` ends the run. */
-function script(
-  ...steps: (ReturnType<typeof fauxToolCall>[] | undefined)[]
-): FauxResponseFactory {
-  let n = 0;
-  return () => fauxAssistantMessage(steps[n++] ?? "done");
-}
-
-async function started(
-  respond: FauxResponseFactory,
-  extensions: ExtensionFactory[] = [],
-  git = true,
-) {
-  let host = panelHost();
-  const parent = await parentSession({
-    git,
-    mode: "tui",
-    respond,
-    extensions,
-    ui: {
-      custom: ((...args: Parameters<typeof host.ui.custom>) =>
-        host.ui.custom(...args)) as typeof host.ui.custom,
-    },
-  });
-  const { session } = parent;
-  const unused = async () => ({ cancelled: true });
-  session.extensionRunner.bindCommandContext({
-    waitForIdle: async () => {},
-    newSession: unused,
-    fork: unused,
-    switchSession: unused,
-    reload: async () => {},
-    navigateTree: (id, options) => session.navigateTree(id, options),
-  });
-  const at = (path: string) => join(parent.cwd, path);
-  return {
-    ...parent,
-    put: (path: string, text: string) => writeFileSync(at(path), text),
-    read: (path: string) =>
-      existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined,
-    async rewind(drive: (box: Mounted) => Promise<void> | void) {
-      host = panelHost();
-      const settled = session.prompt("/rewind");
-      await drive(await host.opened);
-      await settled;
-      return parent.notices.at(-1);
-    },
-    /** The texts the model is sent for the next prompt. */
-    async nextRequest() {
-      await session.prompt("next");
-      return parent.requests.at(-1)?.messages.map(textOf) ?? [];
-    },
-  };
-}
 
 test("files and chat go back to the chosen prompt; your edits stay, and you and the model are told", async () => {
   const s = await started(
@@ -107,7 +40,7 @@ test("files and chat go back to the chosen prompt; your edits stay, and you and 
   s.put("mine.txt", "2");
   await s.session.prompt("third");
 
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     await box.shows("1 file +1 -1");
     expect(box.lines().slice(1, 4)).toEqual([
       expect.stringMatching(/› third +1 file \+1 -1/),
@@ -140,7 +73,7 @@ test("files and chat go back to the chosen prompt; your edits stay, and you and 
 test("files only leaves the chat, and the model learns what is gone", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     box.press("2", ENTER);
@@ -154,7 +87,7 @@ test("files only leaves the chat, and the model learns what is gone", async () =
 test("chat only leaves the files, and the model learns which are not as it remembers", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     box.press("3", ENTER);
@@ -175,7 +108,7 @@ test("after a rewind, new work goes back too, and so does work from before it", 
   await s.session.prompt("one");
   await s.session.prompt("two");
   const back = (steps: string[]) =>
-    s.rewind(async (box) => {
+    s.box("/rewind", async (box) => {
       box.press(...steps, ENTER);
       await box.shows("goes back");
       box.press(ENTER);
@@ -195,7 +128,7 @@ test("when another extension refuses the move in the chat, no file changes", asy
     },
   ]);
   await s.session.prompt("make a");
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     box.press(ENTER);
@@ -216,7 +149,7 @@ test("when the agent starts working while the box is open, nothing is touched", 
   );
   await s.session.prompt("make a");
   let run: Promise<void> | undefined;
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     run = s.session.sendCustomMessage(
@@ -235,7 +168,7 @@ test("when the agent starts working while the box is open, nothing is touched", 
 test("when the files fail after the chat went back, both you and the model hear so", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     const base = join(s.agentDir, "skyr", "rewind");
@@ -251,7 +184,7 @@ test("when the files fail after the chat went back, both you and the model hear 
 test("outside a git repo the chat still goes back, and the model is told the files may differ", async () => {
   const s = await started(script([write("a.txt", "1")]), [], false);
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("not a git repo");
     box.press(ENTER);
@@ -276,14 +209,14 @@ test("it refuses while the agent works, and before the first prompt", async () =
 test("the last rewind can be undone, and the model learns the files are back", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     expect(box.text()).not.toContain("undo");
     box.press(ENTER);
     await box.shows("goes back");
     box.press("2", ENTER);
   });
   expect(s.read("a.txt")).toBeUndefined();
-  const said = await s.rewind(async (box) => {
+  const said = await s.box("/rewind", async (box) => {
     box.press(UP, ENTER);
     await box.shows("goes back");
     box.press(ENTER);
@@ -301,7 +234,7 @@ test("a rewind to the first prompt, which leaves no prompt to go back to, can be
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
   for (const text of [undefined, "1"]) {
-    await s.rewind(async (box) => {
+    await s.box("/rewind", async (box) => {
       box.press(ENTER);
       await box.shows("goes back");
       box.press(ENTER);
@@ -341,7 +274,7 @@ test("a repo known to be too big gives no notice at the start, and the box says 
   const [store = ""] = readdirSync(base);
   writeFileSync(join(base, store, "slow"), "");
   await s.session.reload();
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("again after a day");
     box.press("\x1b", "\x1b");
@@ -352,13 +285,13 @@ test("a repo known to be too big gives no notice at the start, and the box says 
 test("while the files can't be saved, the list says that rewinds can't be undone and why; after that they can", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     box.press("2", ENTER);
   });
   const missing = async (why: string) =>
-    s.rewind((box) => {
+    s.box("/rewind", (box) => {
       const text = box.text(100).replace(/\s+/g, " ");
       expect(text).toContain("Earlier rewinds can't be undone right now: ");
       expect(text).toContain(why);
@@ -380,7 +313,7 @@ test("while the files can't be saved, the list says that rewinds can't be undone
   await missing("over a minute");
   rmSync(slow);
   await s.session.reload();
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(UP, ENTER);
     await box.shows("goes back");
     box.press(ENTER);
@@ -391,7 +324,7 @@ test("while the files can't be saved, the list says that rewinds can't be undone
 /** The list's text, unwrapped. */
 const list = async (s: Awaited<ReturnType<typeof started>>) => {
   let text = "";
-  await s.rewind((box) => {
+  await s.box("/rewind", (box) => {
     text = box.text(100).replace(/\s+/g, " ");
     box.press("\x1b");
   });
@@ -401,7 +334,7 @@ const list = async (s: Awaited<ReturnType<typeof started>>) => {
 test("once the saved copies are gone, the list says nothing of earlier rewinds", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     box.press("2", ENTER);
@@ -415,7 +348,7 @@ test("once the saved copies are gone, the list says nothing of earlier rewinds",
 test("a rewind that took no file is not one that can't be undone", async () => {
   const s = await started(script([write("a.txt", "1")]));
   await s.session.prompt("make a");
-  await s.rewind(async (box) => {
+  await s.box("/rewind", async (box) => {
     box.press(ENTER);
     await box.shows("goes back");
     // Saved over after the box looked, so the rewind leaves it

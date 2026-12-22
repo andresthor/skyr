@@ -2,6 +2,7 @@
 import type { ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { tierOf } from "../../ui/caps.js";
+import { colourDiff } from "../../ui/diff.js";
 import { plural } from "../../ui/format.js";
 import type { Fact } from "../../ui/record.js";
 import {
@@ -186,18 +187,10 @@ function diffRail(
   memo: Memo,
 ): { lines: string[]; ink: "diff" | "text" } {
   const text = outputLines(diff);
-  const plain = { lines: text, ink: "text" as const };
-  if (tierOf(process.env) !== "color") return plain;
   if (memo.coloured?.diff !== diff) {
-    try {
-      memo.coloured = {
-        diff,
-        lines: renderDiff(text.join("\n")).split("\n"),
-      };
-    } catch {
-      // Pi's diff colours come from its global theme; without it the text is still the diff
-      return plain;
-    }
+    const lines = colourDiff(text, renderDiff);
+    if (!lines) return { lines: text, ink: "text" };
+    memo.coloured = { diff, lines };
   }
   return { lines: memo.coloured.lines, ink: "diff" };
 }

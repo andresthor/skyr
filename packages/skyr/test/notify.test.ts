@@ -117,16 +117,16 @@ test("an answer that starts another turn after the settle rings at that turn's e
   expect(n.out).toHaveLength(1);
 });
 
-test("a job that ends with no turn after it rings then, and leaves no clock behind", async () => {
+test("a job the user stops rings nothing, and leaves no clock behind", async () => {
   const n = notifier();
   n.rows.push({ id: "1" } as BarRow);
   await n.run(40);
   n.end();
   await n.quiet();
-  expect(n.out).toHaveLength(1);
+  expect(n.out).toEqual([]);
   await vi.advanceTimersByTimeAsync(3_600_000);
   await n.run(2);
-  expect(n.out).toHaveLength(1);
+  expect(n.out).toEqual([]);
 });
 
 test("a new message starts the clock again, a steer does not", async () => {

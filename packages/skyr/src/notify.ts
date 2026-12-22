@@ -65,42 +65,44 @@ function ring(cwd: string): void {
 export function registerNotify(pi: ExtensionAPI, work: BackgroundWork): void {
   // When the work the user waits on began; kept while background jobs outlast the agent
   let since: number | undefined;
-  // The session to ring in, from its first settle until it goes
-  let at: ExtensionContext | undefined;
+  // The agent settled with jobs still running
+  let outlasted = false;
   let quiet: NodeJS.Timeout | undefined;
   const hush = () => clearTimeout(quiet);
+  const later = (then: () => void) => {
+    hush();
+    quiet = setTimeout(then, QUIET_MS);
+    quiet.unref?.();
+  };
 
   const finish = async (ctx: ExtensionContext) => {
-    if (since === undefined || !ctx.isIdle() || work.running()) return;
+    // Compacting: it says nothing when it is done, so look again
+    if (!ctx.isIdle()) return later(() => end(ctx));
+    if (since === undefined || work.running()) return;
     const long = Date.now() - since >= LONG_MS;
     since = undefined;
     if (long && (await readSkyrSection("notify")) !== false) ring(ctx.cwd);
   };
-  const expect = () => {
-    hush();
-    const ctx = at;
-    if (since === undefined || !ctx) return;
-    quiet = setTimeout(() => {
-      // Outside any handler: a session replaced meanwhile throws here, with nothing to say
-      finish(ctx).catch(() => {});
-    }, QUIET_MS);
-    quiet.unref?.();
-  };
-  // A job can end without another turn, which no event of Pi's tells
-  work.onChange(expect);
+  // Runs off a timer, outside any handler: a session replaced meanwhile throws, with nothing to say
+  const end = (ctx: ExtensionContext) => void finish(ctx).catch(() => {});
+
+  // Jobs that end with no turn after them were stopped by the user, or follow their Esc: they are here
+  work.onChange(() => {
+    if (!outlasted || work.running()) return;
+    later(() => {
+      since = undefined;
+    });
+  });
 
   pi.on("session_start", async (_event, ctx) => {
     hush();
     since = undefined;
-    at = undefined;
+    outlasted = false;
     const value = await readSkyrSection("notify");
     if (value !== undefined && typeof value !== "boolean")
       ctx.ui.notify("skyr.json: notify must be true or false", "warning");
   });
-  pi.on("session_shutdown", () => {
-    hush();
-    at = undefined;
-  });
+  pi.on("session_shutdown", hush);
   pi.on("input", (event) => {
     // A new message, not a steer into the run: whoever sent it is here now
     if (event.source === "interactive" && !event.streamingBehavior)
@@ -108,13 +110,14 @@ export function registerNotify(pi: ExtensionAPI, work: BackgroundWork): void {
   });
   pi.on("agent_start", () => {
     hush();
+    outlasted = false;
     since ??= Date.now();
   });
   pi.on("agent_settled", (event, ctx) => {
     if (!canDraw(ctx)) return;
-    at = ctx;
     // Esc was the user's own, so there is nothing to tell them
     if (event.aborted) since = undefined;
-    expect();
+    outlasted = work.running();
+    later(() => end(ctx));
   });
 }

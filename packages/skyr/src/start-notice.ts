@@ -18,6 +18,7 @@ import { messageComponent, type Row } from "./ui/row.js";
 const MESSAGE_TYPE = "skyr.ended";
 const PREVIEW_LINES = 12;
 
+// The renderer looks for this in saved messages: reworded, it must still know the old text
 const NOTHING_RUNS =
   "Nothing is running in the background now: what this session had running has ended, as listed below. Do not start any of it again unless the user asks.";
 const SOME_ENDED =

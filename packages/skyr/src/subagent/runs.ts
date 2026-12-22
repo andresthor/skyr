@@ -27,8 +27,10 @@ import {
   diedRun,
   forgetStopped,
   leaveStopped,
+  markTold,
   removeQuietly,
   takeStopped,
+  wasTold,
 } from "./handoff.js";
 import { answer, delivery, type LaneOutcome, noAnswer } from "./result.js";
 import { runnerFor, spawnCheck } from "./runner.js";
@@ -330,13 +332,16 @@ interface Swept {
   died: LaneOutcome[];
   /** A child of a parent that is gone still runs. */
   alive: boolean;
-  /** The dirs of all these and of the runs in `stopped`: the caller removes them once it has told them. */
+  /** The dirs of runs that are over: the caller removes them once it has told of them. */
   dirs: string[];
+  /** The dirs of runs in `stopped` whose child still runs: the caller marks them once it has told of them. */
+  dying: string[];
 }
 
 /**
  * The children a parent left in their job dirs. `stopped` holds the ids its session handed over
- * as stopped. Dirs that say nothing are reaped after a day.
+ * as stopped. Of a run already told as stopped only an answer is news. Dirs that say nothing are
+ * reaped after a day.
  */
 async function sweepJobs(
   parentFile: string | undefined,
@@ -345,9 +350,10 @@ async function sweepJobs(
   const recovered: LaneOutcome[] = [];
   const died: LaneOutcome[] = [];
   const dirs: string[] = [];
+  const dying: string[] = [];
   let alive = false;
   const base = childSessionDir(parentFile);
-  if (base === undefined) return { recovered, died, alive, dirs };
+  if (base === undefined) return { recovered, died, alive, dirs, dying };
   const jobsRoot = join(base, "jobs");
 
   const entries = await readdir(jobsRoot, { withFileTypes: true }).catch(
@@ -370,11 +376,12 @@ async function sweepJobs(
       const run = await diedRun(jobDir, entry.name);
       if (run === "alive") alive = true;
       if (stopped.has(entry.name)) {
-        dirs.push(jobDir);
+        (run === "alive" ? dying : dirs).push(jobDir);
         continue;
       }
       if (typeof run === "object") {
         dirs.push(jobDir);
+        if (wasTold(jobDir)) continue;
         const outcome = await stoppedOutcome(run, {
           reason: PI_GONE,
           at: run.endedAt ?? Date.now(),
@@ -395,6 +402,7 @@ async function sweepJobs(
       continue;
     }
     dirs.push(jobDir);
+    if (stored.status === "aborted" && wasTold(jobDir)) continue;
     const { body, spill, error } = await answer(
       labelOf(stored),
       entry.name,
@@ -425,7 +433,7 @@ async function sweepJobs(
       usage: stored.usage,
     });
   }
-  return { recovered, died, alive, dirs };
+  return { recovered, died, alive, dirs, dying };
 }
 
 export function createRuns(
@@ -1091,7 +1099,7 @@ export function createRuns(
       runningContinues.clear();
       sessionFile = parentFile;
       const stopped = takeStopped(parentFile);
-      const { recovered, died, alive, dirs } = await sweepJobs(
+      const { recovered, died, alive, dirs, dying } = await sweepJobs(
         parentFile,
         new Set(stopped?.runs.map((run) => run.id)),
       );
@@ -1132,6 +1140,7 @@ export function createRuns(
       flush(reason === "reload" && answers.length > 0, () => {
         forgetStopped(parentFile);
         for (const dir of dirs) removeQuietly(dir);
+        for (const dir of dying) markTold(dir);
       });
     },
     close(reason) {

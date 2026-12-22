@@ -1,0 +1,262 @@
+// `/rewind` end to end: a real Pi session, real files, the box's own keys.
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type FauxResponseFactory,
+  fauxAssistantMessage,
+  fauxToolCall,
+} from "@earendil-works/pi-ai";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { beforeAll, expect, test } from "vitest";
+import { type Mounted, panelHost } from "./panel-host.js";
+import { hold, parentSession, textOf } from "./session.js";
+
+const DOWN = "\x1b[B";
+const ENTER = "\r";
+
+beforeAll(() => initTheme("dark"));
+
+const edit = (path: string, oldText: string, newText: string) =>
+  fauxToolCall("edit", { path, edits: [{ oldText, newText }] });
+const write = (path: string, content: string) =>
+  fauxToolCall("write", { path, content });
+const bash = (command: string) => fauxToolCall("bash", { command });
+
+/** `steps` in order: calls make a turn, `undefined` ends the run. */
+function script(
+  ...steps: (ReturnType<typeof fauxToolCall>[] | undefined)[]
+): FauxResponseFactory {
+  let n = 0;
+  return () => fauxAssistantMessage(steps[n++] ?? "done");
+}
+
+async function started(
+  respond: FauxResponseFactory,
+  extensions: ExtensionFactory[] = [],
+  git = true,
+) {
+  let host = panelHost();
+  const parent = await parentSession({
+    git,
+    mode: "tui",
+    respond,
+    extensions,
+    ui: {
+      custom: ((...args: Parameters<typeof host.ui.custom>) =>
+        host.ui.custom(...args)) as typeof host.ui.custom,
+    },
+  });
+  const { session } = parent;
+  const unused = async () => ({ cancelled: true });
+  session.extensionRunner.bindCommandContext({
+    waitForIdle: async () => {},
+    newSession: unused,
+    fork: unused,
+    switchSession: unused,
+    reload: async () => {},
+    navigateTree: (id, options) => session.navigateTree(id, options),
+  });
+  const at = (path: string) => join(parent.cwd, path);
+  return {
+    ...parent,
+    put: (path: string, text: string) => writeFileSync(at(path), text),
+    read: (path: string) =>
+      existsSync(at(path)) ? readFileSync(at(path), "utf8") : undefined,
+    async rewind(drive: (box: Mounted) => Promise<void> | void) {
+      host = panelHost();
+      const settled = session.prompt("/rewind");
+      await drive(await host.opened);
+      await settled;
+      return parent.notices.at(-1);
+    },
+    /** The texts the model is sent for the next prompt. */
+    async nextRequest() {
+      await session.prompt("next");
+      return parent.requests.at(-1)?.messages.map(textOf) ?? [];
+    },
+  };
+}
+
+test("files and chat go back to the chosen prompt; your edits stay, and you and the model are told", async () => {
+  const s = await started(
+    script(
+      undefined,
+      [
+        edit("seed.txt", "seed", "grown"),
+        write("a.txt", "1"),
+        write("b.txt", "1"),
+      ],
+      undefined,
+      [bash("echo 2 > a.txt")],
+    ),
+  );
+  s.put("mine.txt", "1");
+  await s.session.prompt("first");
+  await s.session.prompt("second");
+  s.put("b.txt", "1 and mine");
+  s.put("mine.txt", "2");
+  await s.session.prompt("third");
+
+  const said = await s.rewind(async (box) => {
+    await box.shows("1 file +1 -1");
+    expect(box.lines().slice(1, 4)).toEqual([
+      expect.stringMatching(/› third +1 file \+1 -1/),
+      expect.stringMatching(/second +3 files \+3 -1/),
+      expect.stringMatching(/first$/),
+    ]);
+    box.press(DOWN, ENTER);
+    await box.shows("goes back");
+    box.press(ENTER);
+  });
+  expect(["seed.txt", "a.txt", "b.txt", "mine.txt"].map(s.read)).toEqual([
+    "seed\n",
+    undefined,
+    "1 and mine",
+    "2",
+  ]);
+  expect(said).toContain("took back 2 files and the chat");
+  expect(said).toContain("b.txt (changed since, not by the agent)");
+  expect(said).toContain("mine.txt");
+
+  const sent = await s.nextRequest();
+  expect(sent.join("\n")).toContain("first");
+  expect(sent.join("\n")).not.toContain("second");
+  expect(sent.at(-2)).toContain('"b.txt" (changed since');
+});
+
+test("files only leaves the chat, and the model learns what is gone", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press("2", ENTER);
+  });
+  expect(s.read("a.txt")).toBeUndefined();
+  const sent = (await s.nextRequest()).join("\n");
+  expect(sent).toContain("make a");
+  expect(sent).toMatch(/took back your file changes.*"make a".*\n?.*"a\.txt"/s);
+});
+
+test("chat only leaves the files, and the model learns which are not as it remembers", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  const said = await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press("3", ENTER);
+  });
+  expect(s.read("a.txt")).toBe("1");
+  expect(said).toContain("1 changed file left as they are");
+  const sent = await s.nextRequest();
+  expect(sent.join("\n")).not.toContain("make a");
+  expect(sent.at(-2)).toContain('"a.txt"');
+});
+
+test("after a rewind, new work goes back too, and so does work from before it", async () => {
+  const s = await started(
+    script([write("a.txt", "1")], undefined, [write("b.txt", "1")], undefined, [
+      edit("seed.txt", "seed", "grown"),
+    ]),
+  );
+  await s.session.prompt("one");
+  await s.session.prompt("two");
+  const back = (steps: string[]) =>
+    s.rewind(async (box) => {
+      box.press(...steps, ENTER);
+      await box.shows("goes back");
+      box.press(ENTER);
+    });
+  await back([]);
+  expect([s.read("a.txt"), s.read("b.txt")]).toEqual(["1", undefined]);
+  await s.session.prompt("three");
+  expect(s.read("seed.txt")).toBe("grown\n");
+  await back([DOWN]);
+  expect([s.read("a.txt"), s.read("seed.txt")]).toEqual([undefined, "seed\n"]);
+});
+
+test("when another extension refuses the move in the chat, no file changes", async () => {
+  const s = await started(script([write("a.txt", "1")]), [
+    (pi) => {
+      pi.on("session_before_tree", () => ({ cancel: true }));
+    },
+  ]);
+  await s.session.prompt("make a");
+  const said = await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press(ENTER);
+  });
+  expect(said).toContain("nothing changed");
+  expect(s.read("a.txt")).toBe("1");
+});
+
+test("when the agent starts working while the box is open, nothing is touched", async () => {
+  const held = hold();
+  let n = 0;
+  const s = await started((...args) =>
+    n++ === 0
+      ? fauxAssistantMessage([write("a.txt", "1")])
+      : n === 2
+        ? fauxAssistantMessage("done")
+        : held.step(...args),
+  );
+  await s.session.prompt("make a");
+  let run: Promise<void> | undefined;
+  const said = await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    run = s.session.sendCustomMessage(
+      { customType: "job", content: "a job ended", display: false },
+      { triggerTurn: true },
+    );
+    await held.entered;
+    box.press("2", ENTER);
+  });
+  expect(said).toContain("the agent started working");
+  expect(s.read("a.txt")).toBe("1");
+  held.release();
+  await run;
+});
+
+test("when the files fail after the chat went back, both you and the model hear so", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  const said = await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    const base = join(s.agentDir, "skyr", "rewind");
+    renameSync(base, `${base}-gone`);
+    box.press(ENTER);
+  });
+  expect(said).toContain("went back in the chat");
+  expect(said).toContain("the files could not be taken back");
+  expect(s.read("a.txt")).toBe("1");
+  expect((await s.nextRequest()).at(-2)).toContain('"a.txt"');
+});
+
+test("outside a git repo the chat still goes back, and the model is told the files may differ", async () => {
+  const s = await started(script([write("a.txt", "1")]), [], false);
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("not a git repo");
+    box.press(ENTER);
+  });
+  expect(s.read("a.txt")).toBe("1");
+  expect((await s.nextRequest()).at(-2)).toContain("were not taken back");
+});
+
+test("it refuses while the agent works, and before the first prompt", async () => {
+  const held = hold();
+  const s = await started((...args) => held.step(...args));
+  await s.session.prompt("/rewind");
+  expect(s.notices.at(-1)).toContain("no prompt to go back to");
+  const run = s.session.prompt("go");
+  await held.entered;
+  await s.session.prompt("/rewind");
+  expect(s.notices.at(-1)).toContain("the agent is working");
+  held.release();
+  await run;
+});

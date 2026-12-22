@@ -10,6 +10,7 @@ import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
+import { registerRewind } from "./rewind/index.js";
 import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
 import { registerSubagent } from "./subagent/index.js";
@@ -46,6 +47,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   const self = (await identify(process.pid).catch(() => undefined))?.token;
   registerShells(pi, piModule, self, chrome.bar, steps);
   registerPeers(pi, self, steps);
+  registerRewind(pi, piModule);
 }
 
 export default async function skyr(pi: ExtensionAPI): Promise<void> {

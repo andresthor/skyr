@@ -35,6 +35,7 @@ the TypeScript source directly, so there is nothing to build.
 - **Peer messaging** — your interactive sessions message each other with `list_peers` and `send_peer`; messages are held for you by default, and `/peers` delivers or drops them.
 - **`ask_user`** — questions with options in place of the input editor, up to four at once, with a Review tab and a receipt that survives a resume.
 - **`/btw`** — ask a side question, also while the agent works; the answer opens in a box and never enters the conversation.
+- **`/rewind`** — go back to an earlier prompt with the files as they were then, shell changes included; a file you edited since stays as it is and is named.
 - **Dictation** — `ctrl+space` dictates into the input editor: interims follow the cursor as ghost text, commits land at the cursor, and text is never auto-sent.
 - **Advisor** — a stronger model reviews the session before the agent commits to an approach or declares a task done, once `skyr.json` names one.
 - **A three-line footer** — context meter, turns and cost, cache hit rate, and per-provider spend for the day and the month.
@@ -80,6 +81,7 @@ What changes on your screen:
 | Editor | a working line with a spinner, the run's time and the interrupt key; `/reload` keeps the draft and refills ↑ history | [docs/editor.md](docs/editor.md) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
+| Rewind | `/rewind` takes the files, the chat or both back to an earlier prompt, and lists every file first | [docs/rewind.md](docs/rewind.md) |
 | Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it | [docs/subagents.md](docs/subagents.md) |
 | Footer | context meter, turns and cost, token totals, per-provider spend | [docs/footer.md](docs/footer.md) |
 | Built-in tool rows | restyled records for Pi's seven built-in tools | [docs/tool-rows.md](docs/tool-rows.md) |

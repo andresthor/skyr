@@ -10,6 +10,7 @@ import { type BarHandle, createBar } from "./bar.js";
 import { BAR_KEYS } from "./bar-view.js";
 import { createEditorHost, type EditorHost } from "./editor-host.js";
 import { createFooter } from "./footer.js";
+import { openLook } from "./look.js";
 import { registerStash } from "./stash.js";
 import { trackWorking } from "./working.js";
 
@@ -41,7 +42,9 @@ export function registerChrome(pi: ExtensionAPI): Chrome {
     if (!canDraw(ctx)) return;
     // Independent effects: a throw while mounting the bar must not leave Pi's spinner or footer default
     try {
-      bar.start(ctx.ui);
+      bar.start(ctx.ui, (look, failed) =>
+        openLook(ctx.ui, look, pi.getThinkingLevel(), failed),
+      );
     } finally {
       try {
         // Pi resets the indicator at every session start; set once, so an extension's or the user's own choice stands

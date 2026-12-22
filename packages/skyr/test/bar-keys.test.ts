@@ -21,6 +21,7 @@ function barEditor(
   const bar = {
     listing: vi.fn(o.listing ?? (() => true)),
     move: vi.fn(() => true),
+    enter: vi.fn(() => true),
     close: vi.fn(),
   };
   const notify = vi.fn();
@@ -38,8 +39,45 @@ function barEditor(
   ed.addToHistory("earlier");
   const onEscape = vi.fn();
   ed.onEscape = onEscape;
-  return { ed, bar, notify, onEscape };
+  const onSubmit = vi.fn();
+  ed.onSubmit = onSubmit;
+  return { ed, bar, notify, onEscape, onSubmit };
 }
+
+const ENTERS = ["\r", "\x1b[13u"];
+
+test.each(ENTERS)(
+  "Enter with a bar row to open goes to the bar and Pi sees no submit (%j)",
+  (enter) => {
+    const { ed, bar, onSubmit } = barEditor();
+    ed.handleInput(enter);
+    expect(bar.enter).toHaveBeenCalledTimes(1);
+    expect(onSubmit).not.toHaveBeenCalled();
+  },
+);
+
+test("Enter reaches Pi's submit with a draft, with autocomplete showing, with the bar not listing or with nothing to open", () => {
+  const drafted = barEditor();
+  drafted.ed.setText("hi");
+  drafted.ed.handleInput("\r");
+  expect(drafted.onSubmit).toHaveBeenCalledWith("hi");
+  expect(drafted.bar.enter).not.toHaveBeenCalled();
+
+  const completing = barEditor();
+  vi.spyOn(completing.ed, "isShowingAutocomplete").mockReturnValue(true);
+  completing.ed.handleInput("\r");
+  expect(completing.bar.enter).not.toHaveBeenCalled();
+
+  const closed = barEditor({ listing: () => false });
+  closed.ed.handleInput("\r");
+  expect(closed.bar.enter).not.toHaveBeenCalled();
+  expect(closed.onSubmit).toHaveBeenCalledTimes(1);
+
+  const bare = barEditor();
+  bare.bar.enter.mockReturnValue(false);
+  bare.ed.handleInput("\r");
+  expect(bare.onSubmit).toHaveBeenCalledTimes(1);
+});
 
 test("with the bar listing and an empty draft, ↓ and ↑ move the bar and do not reach the editor's history", () => {
   const { ed, bar } = barEditor();

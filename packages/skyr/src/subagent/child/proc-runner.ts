@@ -3,13 +3,15 @@ import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { isRecord } from "../../guards.js";
 import {
+  messageLine,
   readSnapshot,
   readStoredResult,
   writeJson,
   zeroUsage,
 } from "./protocol.js";
-import type { ChildResult, Runner } from "./types.js";
+import type { ChildResult, Heard, Runner } from "./types.js";
 
 /** Milliseconds a child gets between SIGTERM and SIGKILL once its abort fires. */
 export const GRACE_MS = 3_000;
@@ -38,7 +40,7 @@ export function processRunner(
   o?: { stalledMs?: number; loader?: string[] },
 ): Runner {
   return {
-    run(spec, signal, onEvent) {
+    run(spec, signal, onEvent, listen) {
       return (async () => {
         if (platform() === "win32")
           throw new Error("no subprocess runner on this platform");
@@ -61,10 +63,15 @@ export function processRunner(
           [...(o?.loader ?? []), entryPath, jobDir],
           {
             // Nothing raw reaches the parent's terminal; the tail below explains what stays.
-            stdio: ["ignore", "ignore", "pipe"],
+            stdio: ["pipe", "ignore", "pipe"],
             env: process.env,
           },
         );
+        // A child that has ended, or closed its end, costs the message and nothing else (EPIPE)
+        child.stdin?.on("error", () => undefined);
+        listen?.((message) => {
+          if (child.stdin?.writable) child.stdin.write(messageLine(message));
+        });
         // Kept to a report-sized tail: the child's stderr joins only a failure message.
         let stderr = "";
         child.stderr?.on("data", (chunk: Buffer) => {
@@ -72,6 +79,7 @@ export function processRunner(
         });
 
         const last = { turns: 0, toolCalls: 0 };
+        const heard = new Map<string, Heard>();
         let stalled = false;
         const stalledMs = o?.stalledMs ?? STALLED_MS;
         const report = async () => {
@@ -80,6 +88,16 @@ export function processRunner(
             "utf8",
           ).then(readSnapshot, () => undefined);
           if (snap === undefined) return;
+          for (const [id, state] of Object.entries(
+            isRecord(snap.inbox) ? snap.inbox : {},
+          )) {
+            // Polls can overlap: an older one never takes back `read`
+            const before = heard.get(id);
+            if (before === state || before === "read") continue;
+            if (state !== "taken" && state !== "read") continue;
+            heard.set(id, state);
+            onEvent({ type: "heard", id, state });
+          }
           while (snap.toolCalls > last.toolCalls) {
             // Delta tool calls share the snapshot's latest tool name.
             onEvent({ type: "tool", name: snap.activity ?? "" });
@@ -155,12 +173,14 @@ export function processRunner(
             status: result.status,
             text: result.text,
             error: result.error,
+            ...(result.late !== undefined ? { late: result.late } : {}),
             usage: result.usage,
             sessionFile: result.sessionFile,
           };
         } finally {
           clearInterval(poll);
           if (escalateTimer.t) clearTimeout(escalateTimer.t);
+          child.stdin?.destroy();
           // The parent reads the result in the same turn it arrives; leftovers (a parent
           // crash) are reaped on the next session start.
           await rm(jobDir, { recursive: true, force: true }).catch(

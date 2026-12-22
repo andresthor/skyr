@@ -7,6 +7,8 @@ import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { type Mark, tierOf } from "../ui/caps.js";
 import { everySecond } from "../ui/clock.js";
 import { failureLatch, guard } from "../ui/guard.js";
+import type { Paint } from "../ui/palette.js";
+import { describeCause, oneLine } from "../ui/text.js";
 import {
   barLines,
   type FailedRow,
@@ -48,6 +50,21 @@ type SlotTarget =
   /** `reason` says why no live row is there; `running` lists the slots that are live. */
   | { readonly reason: string; readonly running: string };
 
+/** What an opened row shows. */
+export interface Look {
+  /** Sanitized by its source. */
+  readonly name: string;
+  /** How it stands now, or how it ended; sanitized. */
+  state(): string;
+  /** While true the box redraws once a second. */
+  running(): boolean;
+  /** Styled lines, each at most `width` columns, the newest last. */
+  lines(width: number, paint: Paint): string[];
+}
+
+/** Shows `look` until the user closes it; `failed` gets a throw from a redraw of its own. */
+type OpenBox = (look: Look, failed: (cause: unknown) => void) => Promise<void>;
+
 export interface BarSource {
   readonly tab: BarTab;
   /** The live rows, oldest first; read at every render, so cheap. */
@@ -57,6 +74,8 @@ export interface BarSource {
    * failed, which has left rows() by then. Returns the unsubscribe.
    */
   subscribe(changed: () => void, failed: (row: BarRow) => void): () => void;
+  /** What opening `row`, a live or listed failed one, shows; undefined leaves Enter to Pi. */
+  look?(row: BarRow): Look | undefined;
 }
 
 export interface BarHandle {
@@ -85,13 +104,24 @@ export interface BarKeys {
    * was not the bar's to take.
    */
   move(by: 1 | -1): boolean;
+  /**
+   * Opens the highlighted row in a box. False when the bar lists no highlight, or the row has
+   * nothing to show: the key was not the bar's to take.
+   */
+  enter(): boolean;
   /** Closes the bar and forgets every focus and the failures seen. */
   close(): void;
 }
 
 export interface Bar extends BarHandle, BarKeys {
-  /** Mounts the bar once under "skyr.bar"; `notify` reports a render failure once. */
-  start(ui: Pick<ExtensionUIContext, "setWidget" | "notify">): void;
+  /**
+   * Mounts the bar once under "skyr.bar"; `notify` reports a render failure once. `box` shows
+   * what an opened row has; without it Enter stays Pi's.
+   */
+  start(
+    ui: Pick<ExtensionUIContext, "setWidget" | "notify">,
+    box?: OpenBox,
+  ): void;
   /** Stops repainting and forgets what the user saw and chose; never calls Pi's UI, and is idempotent. */
   stop(): void;
   /**
@@ -109,8 +139,9 @@ export interface Bar extends BarHandle, BarKeys {
 export function createBar(busy: () => boolean): Bar {
   const sources = new Set<BarSource>();
   let ui: Pick<ExtensionUIContext, "setWidget" | "notify"> | undefined;
+  let box: OpenBox | undefined;
   const latch = failureLatch();
-  let failed: FailedRow[] = [];
+  let failed: (FailedRow & { readonly from: BarSource })[] = [];
   let isOpen = false;
   let tab: BarTab = "agents";
   // Per tab, the highlighted row; the index is where it last was, for when its row leaves
@@ -294,6 +325,30 @@ export function createBar(busy: () => boolean): Bar {
       changed();
       return true;
     },
+    enter() {
+      if (!box || !isOpen || !fits()) return false;
+      const live = [...sources]
+        .filter((from) => from.tab === tab)
+        .flatMap((from) => from.rows().map((row) => ({ row, from })));
+      const hit = [...failed.filter((f) => f.tab === tab), ...live].find(
+        ({ row }) => row.id === focus[tab]?.id,
+      );
+      const look = hit?.from.look?.(hit.row);
+      if (!look) return false;
+      const target = ui;
+      const report = (cause: unknown) => {
+        try {
+          target?.notify(
+            `skyr: could not show this row (${oneLine(describeCause(cause), 120)})`,
+            "warning",
+          );
+        } catch {
+          // The session that would show it may be gone
+        }
+      };
+      void box(look, report).catch(report);
+      return true;
+    },
     close,
     attach(source) {
       sources.add(source);
@@ -302,6 +357,7 @@ export function createBar(busy: () => boolean): Bar {
           row,
           tab: source.tab,
           seen: isOpen && tab === source.tab && fits(),
+          from: source,
         });
         changed();
       });
@@ -356,8 +412,9 @@ export function createBar(busy: () => boolean): Bar {
       const next = otherTab(tab);
       return show(next) ? undefined : noticeFor(next);
     },
-    start(target) {
+    start(target, opens) {
       ui = target;
+      box = opens;
       latch.reset();
       broken = false;
       target.setWidget(WIDGET_KEY, (tui, theme) => {

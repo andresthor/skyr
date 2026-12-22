@@ -72,7 +72,7 @@ Tools the model gets:
 | --- | --- | --- |
 | `web_search` | searches the web, cascading providers, no key needed | [docs/tools.md](docs/tools.md) |
 | `web_fetch` | fetches one URL as markdown; refuses private and local addresses | [docs/tools.md](docs/tools.md) |
-| `subagent` | hands tasks to agents defined in markdown files; tasks run in parallel or in the background | [docs/subagents.md](docs/subagents.md) |
+| `subagent`, `tell_subagents` | hands tasks to agents defined in markdown files; tasks run in parallel or in the background, and can be written to while they run | [docs/subagents.md](docs/subagents.md) |
 | `bash`, `bash_stop` | Pi's own `bash` plus background jobs that outlive their timeout | [docs/background-shells.md](docs/background-shells.md) |
 | `ask_user` | asks you a question in place of the input editor and waits | [docs/ask-user.md](docs/ask-user.md) |
 | `advisor` | asks a stronger model for a second opinion, once configured | [docs/advisor.md](docs/advisor.md) |
@@ -91,7 +91,7 @@ What changes on your screen:
 | Session names | a short name after the first finished task, never over one you gave | [docs/session-names.md](docs/session-names.md) |
 | Recap | two lines when you open a session left for over an hour | [docs/recap.md](docs/recap.md) |
 | Context | `/context` shows the total and an estimate for each part | [docs/context.md](docs/context.md) |
-| Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it | [docs/subagents.md](docs/subagents.md) |
+| Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it, Enter on a row shows its steps or log | [docs/subagents.md](docs/subagents.md) |
 | Footer | context meter, turns and cost, token totals, per-provider spend | [docs/footer.md](docs/footer.md) |
 | Built-in tool rows | restyled records for Pi's seven built-in tools | [docs/tool-rows.md](docs/tool-rows.md) |
 

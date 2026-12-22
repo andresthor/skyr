@@ -1,7 +1,8 @@
 /**
  * Child entry: `node <basedir>/main.ts <jobdir>` runs one plain-data spec. It writes a 500 ms
- * heartbeat snapshot to `<jobdir>/activity.json` (counters only, never a control channel) and
- * one final `result.json` at the end. `--smoke <jobdir>` is the parent's boot probe; it imports
+ * heartbeat snapshot to `<jobdir>/activity.json` (counters and what became of each message,
+ * never a control channel) and one final `result.json` at the end. Messages for the running
+ * child arrive on stdin, one JSON line each. `--smoke <jobdir>` is the parent's boot probe; it imports
  * nothing from the runtime family.
  */
 
@@ -9,30 +10,24 @@ import { realpathSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PROTOCOL, writeJson, zeroUsage } from "./protocol.js";
+import {
+  PROTOCOL,
+  readMessage,
+  type Snapshot,
+  type StoredResult,
+  writeJson,
+  zeroUsage,
+} from "./protocol.js";
 import { type Providers, runChildSession } from "./spec-session.js";
 import { registerChildTools } from "./tools.js";
-import type { ChildEvent, ChildResult, ChildSpec } from "./types.js";
-
-interface Snapshot {
-  v: number;
-  id: string;
-  turns: number;
-  toolCalls: number;
-  activity: string | undefined;
-  tokens: number;
-  startedAt: number;
-  /** The child's own clock: a stalled verdict keys on heartbeat age, never event silence. */
-  now: number;
-  pid: number;
-}
-
-interface StoredResult extends ChildResult {
-  v: number;
-  /** Names a recovered answer even when the parent died before it arrived. */
-  description: string;
-  agent?: string;
-}
+import type {
+  ChildEvent,
+  ChildResult,
+  ChildSpec,
+  Deliver,
+  Heard,
+  Listen,
+} from "./types.js";
 
 const readSpec = (raw: unknown): { spec: ChildSpec } | { invalid: string } => {
   if (typeof raw !== "object" || raw === null)
@@ -76,12 +71,35 @@ const readSpec = (raw: unknown): { spec: ChildSpec } | { invalid: string } => {
 };
 
 /**
+ * Hands each line of `input` that is a message to `deliver`; anything else is ignored. Split at
+ * `\n` alone: `readline` also splits at U+2028, which JSON leaves raw inside a string.
+ *
+ * @internal
+ */
+export function readMessages(
+  input: NodeJS.ReadableStream,
+  deliver: Deliver,
+): void {
+  let pending = "";
+  input.setEncoding("utf8");
+  input.on("error", () => undefined);
+  input.on("data", (chunk: string) => {
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop() ?? "";
+    for (const line of lines) {
+      const message = readMessage(line);
+      if (message) deliver(message);
+    }
+  });
+}
+
+/**
  * One child run against `<jobdir>`. `providers` exists for tests on the faux provider; a real
  * child resolves the model from the agent dir's auth.json + models.json alone.
  */
 export async function runChild(
   jobDir: string,
-  o: { providers?: Providers } = {},
+  o: { providers?: Providers; listen?: Listen } = {},
 ): Promise<StoredResult> {
   let raw: unknown;
   try {
@@ -125,6 +143,7 @@ export async function runChild(
   let toolCalls = 0;
   let tokens = 0;
   let activity: string | undefined;
+  let inbox: Record<string, Heard> | undefined;
   const snapshot = (): Snapshot => ({
     v: PROTOCOL,
     id: spec.id,
@@ -135,6 +154,7 @@ export async function runChild(
     startedAt,
     now: Date.now(),
     pid: process.pid,
+    ...(inbox !== undefined ? { inbox } : {}),
   });
   let stopped = false;
   let writing: Promise<void> = Promise.resolve();
@@ -158,6 +178,9 @@ export async function runChild(
       turns += 1;
       tokens = event.usage.totalTokens;
       writeSnapshot();
+    } else if (event.type === "heard") {
+      inbox = { ...inbox, [event.id]: event.state };
+      writeSnapshot();
     }
   };
 
@@ -174,6 +197,7 @@ export async function runChild(
     result = await runChildSession(spec, {
       ...(o.providers !== undefined ? { providers: o.providers } : {}),
       registerTools: registerChildTools,
+      ...(o.listen !== undefined ? { listen: o.listen } : {}),
       signal: controller.signal,
       onEvent,
     });
@@ -230,7 +254,9 @@ const main = () => {
     process.stderr.write("usage: node main.ts <jobdir>\n");
     process.exit(2);
   }
-  void runChild(jobDir)
+  void runChild(jobDir, {
+    listen: (deliver) => readMessages(process.stdin, deliver),
+  })
     .then((result) => process.exit(result.status === "done" ? 0 : 1))
     .catch(() => process.exit(1));
 };

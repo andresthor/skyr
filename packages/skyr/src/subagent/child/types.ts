@@ -34,17 +34,34 @@ export interface ChildSpec {
   session?: { dir: string; parent: string } | { resume: string };
 }
 
+/** One message for a running child. */
+export interface Message {
+  id: string;
+  text: string;
+}
+
+/** `taken`: queued in the child's session; `read`: handed to its model. */
+export type Heard = "taken" | "read";
+
+export type Deliver = (message: Message) => void;
+
+/** Called once the child can be written to, with the way to write to it. */
+export type Listen = (deliver: Deliver) => void;
+
 /** `usage` is the child's running total, not the turn's own. */
 export type ChildEvent =
   | { type: "tool"; name: string }
   | { type: "turn"; usage: Usage }
-  | { type: "stalled"; stalled: boolean };
+  | { type: "stalled"; stalled: boolean }
+  | { type: "heard"; id: string; state: Heard };
 
 export interface ChildResult {
   status: "done" | "failed" | "aborted";
   /** Undefined when the child stopped without writing text. */
   text: string | undefined;
   error: string | undefined;
+  /** Why the further turn for a message that came after `text` was finished failed. */
+  late?: string;
   usage: Usage;
   sessionFile: string | undefined;
 }
@@ -55,5 +72,6 @@ export interface Runner {
     spec: ChildSpec,
     signal: AbortSignal,
     onEvent: (event: ChildEvent) => void,
+    listen?: Listen,
   ): Promise<ChildResult>;
 }

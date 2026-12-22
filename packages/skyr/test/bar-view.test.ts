@@ -495,6 +495,21 @@ test("an open bar with nothing to list says so under its header", () => {
   expect(lines[1]).toBe(" nothing running");
 });
 
+test("an empty tab says only that itself is empty while a command runs in front or the other tab has rows", () => {
+  const body = (over: Partial<BarView>) =>
+    textOf(draw(view({ open: true, ...over }), plain(), 100, 0))[1];
+  expect(body({ tab: "shells", busy: true })).toBe(" no background shells");
+  expect(body({ tab: "agents", busy: true })).toBe(" no subagents");
+  expect(body({ tab: "shells", agents: OPEN.agents })).toBe(
+    " no background shells",
+  );
+  // Too short to list the tab, the pulse draws in its place
+  const [pulse = ""] = textOf(
+    draw(view({ open: true, busy: true }), plain(), 100, 0, 11),
+  );
+  expect(pulse).toMatch(/^ nothing in the background /);
+});
+
 test("the header's keys drop first when the pane is narrow", () => {
   const [header = ""] = textOf(draw(OPEN, plain(), 44, 0));
   expect(header).toMatch(/^ {2}AGENTS 3 {4}SHELLS 1 $/);

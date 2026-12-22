@@ -600,22 +600,22 @@ test("each TUI session_start asks for a token ahead of the first dictation; a he
   expect(pi.signIns[0]).toMatch(/^https:\/\/auth\.test-env\.corti\.app\//);
 });
 
-/** The keys the chrome registers, ahead of voice's. */
-const CHROME_SHORTCUTS = ["alt+p", "alt+a", "alt+s"];
+/** The keys of the chrome, and the one that frees the session, ahead of voice's. */
+const OTHER_SHORTCUTS = ["alt+p", "alt+a", "alt+s", "alt+w"];
 
 describe("registerSkyr", () => {
-  test("without Corti credentials it registers only /voice, to say what is missing, beside the bar's keys", () => {
+  test("without Corti credentials it registers only /voice, to say what is missing, beside the other keys", () => {
     const pi = registeredSkyr();
     expect(pi.commands.has("voice")).toBe(true);
-    expect([...pi.shortcuts.keys()]).toEqual(CHROME_SHORTCUTS);
+    expect([...pi.shortcuts.keys()]).toEqual(OTHER_SHORTCUTS);
   });
 
-  test("with Corti credentials it registers /voice and ctrl+space, beside the bar's keys", () => {
+  test("with Corti credentials it registers /voice and ctrl+space, beside the other keys", () => {
     withCreds();
     const pi = registeredSkyr();
     expect(pi.commands.has("voice")).toBe(true);
     expect([...pi.shortcuts.keys()]).toEqual([
-      ...CHROME_SHORTCUTS,
+      ...OTHER_SHORTCUTS,
       VOICE_SHORTCUT,
     ]);
   });

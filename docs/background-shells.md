@@ -6,8 +6,16 @@ is not lost to a timeout or a wait: it can keep running, and the model is told w
 
 - **A slow call moves.** A call still running after 120 s is not killed. It keeps running as a
   background job, the call returns what it printed so far with the job's id and log path, and a
-  message tells the model when the job ends. A `timeout` of 120 s or less keeps Pi's kill and stays
-  in the foreground; a longer `timeout` becomes the job's deadline.
+  message tells the model when the job ends. A longer `timeout` becomes the job's deadline; with one
+  of 120 s or less the call doesn't move by itself, and Pi stops it as usual.
+- <a id="freeing"></a>**Writing frees the session.** Send a message while a command or subagents run
+  and you get your answer now: the work moves to the background and the model reads your message
+  next. A command moves once it has run for 3 s, and its `timeout`, short ones included, goes with
+  it; a subagent call moves at any age, and returns the answers it already has. `alt+w` does the same when
+  you have nothing to ask, whatever the command's age. Neither moves a
+  `git commit`, `push`, `pull`, `merge` or `rebase`, or a call made by another tool. A follow-up (`alt+enter`) moves nothing, nor
+  does a slash command that runs at once; a message from another session doesn't either, but one you
+  send from vaka does.
 - **`background: true`** starts the command as a job and returns at once, for servers, watchers
   and builds. `timeout`, if set, is the job's deadline. If the job can't be identified, it runs as a
   normal call and moves at 120 s.
@@ -19,8 +27,9 @@ is not lost to a timeout or a wait: it can keep running, and the model is told w
   <id|slot|$slot|all>` stops them (a bare number is a slot, as on agents); the model is told, without a new turn. Running jobs also show in the
   bar above the editor (see [Subagents](subagents.md); Pi's terminal UI only), and in an ACP client's task list,
   where a moved call's card points to its job's task instead of showing an exit code.
-- **Messages.** A job's end arrives when the session is idle and starts a turn: its exit code or
-  how it was stopped, the last lines of output and the log path. After a `/compact` the model is
+- **Messages.** A job's end arrives when the session is idle and starts a turn, unless you stopped
+  the last one with Esc: then it is shown, and the model reads it with your next prompt. It gives
+  the exit code or how the job was stopped, the last lines of output and the log path. After a `/compact` the model is
   reminded of the jobs still running. A shell that exits and leaves processes in its group is
   reported once as lingering, and `bash_stop` ends them. In the transcript a job's end is one record, with its exit code and time, and
   its log path under `ctrl+o`; the output and the model's instructions are not drawn.

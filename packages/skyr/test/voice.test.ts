@@ -600,7 +600,7 @@ test("each TUI session_start asks for a token ahead of the first dictation; a he
   expect(pi.signIns[0]).toMatch(/^https:\/\/auth\.test-env\.corti\.app\//);
 });
 
-/** The two keys the bar registers, ahead of voice's. */
+/** The keys the chrome registers, ahead of voice's. */
 const CHROME_SHORTCUTS = ["alt+p", "alt+a", "alt+s"];
 
 describe("registerSkyr", () => {

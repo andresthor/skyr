@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { registerStash } from "../src/chrome/stash.js";
 
 type Handler = (event: unknown, ctx: unknown) => unknown;
@@ -106,4 +106,12 @@ test("a send while a box stands over the input leaves the draft parked", async (
   s.cover(false);
   await s.send();
   expect(s.text()).toBe("draft");
+});
+
+test("the key is left alone where Pi binds it", () => {
+  vi.stubEnv("WSL_DISTRO_NAME", "distro");
+  const registerShortcut = vi.fn();
+  registerStash({ registerShortcut, on: () => {} } as never, () => false);
+  expect(registerShortcut).not.toHaveBeenCalled();
+  vi.unstubAllEnvs();
 });

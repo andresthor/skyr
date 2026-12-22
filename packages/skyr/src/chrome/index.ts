@@ -27,7 +27,7 @@ export function registerChrome(pi: ExtensionAPI): Chrome {
   const bar = createBar(() => working.state().since !== undefined);
   // The frames Pi's loader holds now; the working line draws only for an indicator it recognises as these
   let ownFrames: readonly string[] = [];
-  const { parked } = registerStash(pi, () => editor.covered());
+  const { parked } = registerStash(pi, (ui) => editor.covered(ui));
   const editor = createEditorHost({
     working,
     bar,

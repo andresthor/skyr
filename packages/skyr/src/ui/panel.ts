@@ -58,8 +58,8 @@ const CLOSE_RANK = Number.POSITIVE_INFINITY;
 
 /**
  * Opens a box in the editor slot; settles when it closes, rejects with what a draw or a key
- * threw. `rule` is the thinking level whose colour the rule rows take. A reload or session
- * switch closes the content and leaves the promise pending, as Pi does its own dialogs.
+ * threw. `rule` is the thinking level whose colour the rule rows take. A reload or
+ * session switch closes it too.
  */
 export async function openPanel(
   ui: Pick<ExtensionContext["ui"], "custom">,
@@ -70,7 +70,11 @@ export async function openPanel(
   build: (panel: Panel) => PanelContent,
 ): Promise<void> {
   let failure: { cause: unknown } | undefined;
-  await ui.custom<void>((tui, theme, keys, done) => {
+  let release!: () => void;
+  const disposed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const shown = ui.custom<void>((tui, theme, keys, done) => {
     const paint: Paint = { theme, mode: tierOf(process.env) };
     const glyphs = glyphsOf(paint.mode);
     const title = sanitize(frame.title);
@@ -172,6 +176,7 @@ export async function openPanel(
         if (gone) return;
         gone = true;
         finished = true;
+        release();
         content.closed();
       },
     };
@@ -189,5 +194,8 @@ export async function openPanel(
     });
     return component;
   });
+  // Pi's own promise stays pending when a reload disposes the box, and Pi takes no further
+  // prompt while a command that awaits it runs
+  await Promise.race([shown, disposed]);
   if (failure) throw failure.cause;
 }

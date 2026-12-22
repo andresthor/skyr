@@ -19,17 +19,16 @@ model.
 
 ## What is sent, and to whom
 
-The question goes to the session's model and provider, with the conversation as the chat would
-send it, then the box's earlier questions and answers. The model is told to answer from what it
-has and that it cannot use tools; a reply that only calls a tool is reported, not run. A call still
-running is sent with its output so far. With `images.blockImages` set, no image is sent. What other extensions
-change in the chat's requests as they are sent is not applied.
+The question goes to the session's model and provider, with the conversation as the chat would send
+it, then the box's earlier questions and answers. The model is told to answer from what it has and
+that it cannot use tools; a reply that only calls a tool is reported, not run. A call still running
+is sent with its output so far. With `images.blockImages` set, no image is sent. What other
+extensions change in the chat's requests as they are sent is not applied.
 
 ## Cost and cache
 
 The request starts with the chat's own messages, at the chat's model and thinking level, so a
 provider's prompt cache can serve most of it. The cache can still miss: when a tool hides its
-declaration from requests (`codemode`, or peer messaging while it is off), after a change an
-extension makes to requests, or with custom thinking budgets. Each call is recorded in the session
-as a `usage` entry of kind `btw`, so it counts in the session's spend; below Pi 1.8 it goes
-unrecorded.
+declaration from requests (`codemode`, or peer messaging while it is off), or after a change an
+extension makes to requests. Each call that used tokens is recorded in the session as a `usage`
+entry of kind `btw`, so it counts in the session's spend; below Pi 1.8 it goes unrecorded.

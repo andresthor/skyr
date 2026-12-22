@@ -4,6 +4,8 @@ import { writesGitHistory } from "../src/shells/git.js";
 test.each([
   "git commit -m 'fix: it'",
   "git push",
+  "git pull --rebase",
+  "git push>/tmp/out.log 2>&1",
   "cd x && git -C y commit",
   "git add -A; git -c user.name=me merge main",
   "GIT_EDITOR=true git rebase --continue",

@@ -19,7 +19,7 @@ import {
   textOf,
 } from "./session.js";
 import { gated, gateFile } from "./shells-jobs.js";
-import { shellRuntime, shellsWith } from "./shells-runtime.js";
+import { nestTool, shellRuntime, shellsWith } from "./shells-runtime.js";
 import { press } from "./voice.js";
 
 const freeable = shellsWith({ limitMs: 60_000, graceMs: 50, freeAfterMs: 0 });
@@ -106,6 +106,35 @@ test("a job that ends after Esc is told without starting a turn", async () => {
   await essay.entered;
   await rt.session.abort();
   await run;
+
+  const delivery = rt.nextDelivery();
+  writeFileSync(gate, "");
+  expect(await delivery).toContain("exited with code 0");
+  await rt.session.waitForIdle();
+  expect(rt.requests).toHaveLength(2);
+});
+
+test("a job that ends after Esc and a /reload is still told without starting a turn", async () => {
+  const gate = gateFile();
+  const essay = hold();
+  let turn = 0;
+  const rt = await shellRuntime({
+    extensions: [freeable],
+    respond: (context, ...rest) => {
+      turn += 1;
+      return turn === 1
+        ? bash("slow", { command: gated(gate) })
+        : essay.step(context, ...rest);
+    },
+  });
+  const started = running(rt.session, "bash");
+  const run = rt.session.prompt("go");
+  await started;
+  await rt.session.steer("write an essay");
+  await essay.entered;
+  await rt.session.abort();
+  await run;
+  await rt.session.reload();
 
   const delivery = rt.nextDelivery();
   writeFileSync(gate, "");
@@ -240,6 +269,64 @@ test("a freed subagent call returns the answers it had and delivers the others l
   });
   expect(delivered(parent.session)[0]).toContain('task="1 of 2"');
   expect(delivered(parent.session)[0]).toContain("\nreleased\n");
+});
+
+test("a subagent another tool called stays in front, while the one beside it moves", async () => {
+  const held = hold();
+  const parent = await parentSession({
+    customTools: [
+      nestTool(
+        { tasks: [{ description: "run nested", prompt: "nested" }] },
+        undefined,
+        "subagent",
+      ),
+    ],
+    respond: scriptTurns(held.step, () =>
+      fauxAssistantMessage([
+        fauxToolCall("nest", {}, { id: "nest" }),
+        call({ prompt: "slow" }),
+      ]),
+    ),
+  });
+  const run = parent.session.prompt("go");
+  await vi.waitFor(
+    () =>
+      expect(parent.requests.map(taskOf).sort()).toEqual([
+        "go",
+        "nested",
+        "slow",
+      ]),
+    { timeout: 15_000 },
+  );
+  const firstEnd = new Promise<string>((resolve) => {
+    parent.session.subscribe((event) => {
+      if (event.type === "tool_execution_end") resolve(event.toolCallId);
+    });
+  });
+  await parent.session.steer("which file?");
+  expect(await firstEnd).toBe("slow");
+  held.release();
+  await run;
+  const nested = textOf(results(parent.session).get("nest")!);
+  expect(nested).toContain("released");
+  expect(nested).not.toContain("moved to the background");
+});
+
+test("a /reload stops a moved subagent and says so once", async () => {
+  const child = hold();
+  const parent = await parentOf(child.step, [call({ prompt: "slow" })]);
+  const run = parent.session.prompt("go");
+  await child.entered;
+  await parent.session.steer("which file?");
+  await run;
+  await parent.session.reload();
+  await parent.session.waitForIdle();
+  expect(await listing(parent)).toEqual([]);
+  const told = parent.session.messages.flatMap((m) =>
+    m.role === "custom" ? [textOf(m as never)] : [],
+  );
+  expect(told).toHaveLength(1);
+  expect(told[0]).toContain("was stopped because Pi reloaded");
 });
 
 test("Esc after the move leaves the moved subagent alive, and its answer is shown without starting a turn", async () => {

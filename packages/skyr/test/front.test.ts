@@ -126,6 +126,19 @@ test("a call too young to move does once it is old enough, unless the message wa
   expect(move).toHaveBeenCalledTimes(1);
 });
 
+test("a move that did not take is asked for again while the message waits", () => {
+  const { front, write } = rig();
+  const move = vi.fn();
+  const release = front.hold(move);
+  write("one");
+  soon();
+  vi.advanceTimersByTime(3_000);
+  expect(move).toHaveBeenCalledTimes(2);
+  release();
+  vi.advanceTimersByTime(10_000);
+  expect(move).toHaveBeenCalledTimes(2);
+});
+
 test("a call that starts while a message waits moves, and one that starts after its delivery does not", () => {
   const { front, write, deliver } = rig();
   write("one");
@@ -188,7 +201,7 @@ test("the shortcut moves every held call at once, whatever its age, and says so 
   for (const release of releases) release();
   press();
   expect(notices).toEqual([
-    "Nothing in front can move to the background; a git commit, push, merge or rebase stays.",
+    "Nothing in front can move to the background; a git commit, push, pull, merge or rebase stays.",
   ]);
 });
 

@@ -142,13 +142,14 @@ interface Runs {
    * Foreground. Resolves every task, then claims each in task order, before the first await; any
    * bad task throws one model-facing error naming every bad task, having claimed nothing.
    * `signal` (Esc) stops every child. Settles once every child has, or once the user frees the
-   * call: the children still going then ignore `signal` and deliver as `start`'s do. Never rejects
-   * after the claim: a stop or a failure is that outcome's `error`.
+   * call, where it `canMove`: the children still going then ignore `signal` and deliver as
+   * `start`'s do. Never rejects after the claim: a stop or a failure is that outcome's `error`.
    */
   run(
     tasks: readonly Static<typeof Task>[],
     signal: AbortSignal | undefined,
     ctx: CallContext,
+    o: { canMove: boolean },
   ): Promise<CallResult>;
   /**
    * Background. Resolves and claims as `run` does, then returns each task's start snapshot. The
@@ -1102,7 +1103,7 @@ export function createRuns(
 
   return {
     store,
-    async run(calls, signal, ctx) {
+    async run(calls, signal, ctx, { canMove }) {
       const born = generation;
       // Esc reaches the children through this one, so a freed call can let go of it
       const esc = new AbortController();
@@ -1120,7 +1121,7 @@ export function createRuns(
       );
       let release = () => {};
       const freed = new Promise<MovedBy>((resolve) => {
-        release = front.hold(resolve);
+        if (canMove) release = front.hold(resolve);
       });
       const by = await Promise.race([all.then(() => undefined), freed]);
       release();

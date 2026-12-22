@@ -1,6 +1,6 @@
 /** Finds the git steps that write history or publish it, which a call should not be freed from. */
 
-const STEPS = new Set(["commit", "push", "merge", "rebase"]);
+const STEPS = new Set(["commit", "push", "pull", "merge", "rebase"]);
 /** git's own options that take the next word as their value. */
 const VALUED = new Set([
   "-C",
@@ -13,12 +13,12 @@ const VALUED = new Set([
 
 // A substitution's text is a group of its own, since it runs too
 const TOKEN =
-  /(?<escaped>\\[\s\S])|'(?<single>[^']*)'|"(?<double>(?:\\[\s\S]|[^"\\])*)"|\$\((?<paren>[^()]*)\)|`(?<tick>[^`]*)`|(?<param>\$\{[^}]*\})|(?<end>[;&|\n(){}])|(?<space>[^\S\n]+)|(?<plain>[\s\S])/g;
+  /(?<escaped>\\[\s\S])|'(?<single>[^']*)'|"(?<double>(?:\\[\s\S]|[^"\\])*)"|\$\((?<paren>[^()]*)\)|`(?<tick>[^`]*)`|(?<param>\$\{[^}]*\})|(?<end>[;&|<>\n(){}])|(?<space>[^\S\n]+)|(?<plain>[\s\S])/g;
 
 const SHELL = /^(?:.*\/)?(?:ba|da|k|z)?sh$/;
 
 /**
- * Whether a shell `command` runs `git commit`, `push`, `merge` or `rebase`, alone or as one step of
+ * Whether a shell `command` runs `git commit`, `push`, `pull`, `merge` or `rebase`, alone or as one step of
  * a longer line, behind a wrapper (`sudo`, `timeout 60`), in a substitution or a `sh -c` text. It
  * looks for the words rather than parsing the shell, so it can say yes to a line that only prints
  * them; a script or an alias that calls git is not seen.

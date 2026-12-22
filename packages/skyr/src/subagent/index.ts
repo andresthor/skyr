@@ -8,7 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { BarHandle } from "../chrome/bar.js";
 import { failureLine } from "../chrome/bar-view.js";
-import { type Front, MOVED_WHY } from "../front.js";
+import { type Front, isMovedBy, MOVED_WHY } from "../front.js";
 import { isRecord } from "../guards.js";
 import { loadPi } from "../pi.js";
 import type { StartNotice } from "../start-notice.js";
@@ -50,7 +50,7 @@ const PREVIEW_LINES = 12;
 const MAX_TASKS = 8;
 
 const ABOUT =
-  "Run tasks in subagents: fresh agents, each with its own context and tools, that return only their final answers. Use them for work that would fill your context, such as searching a codebase, reading many files or researching the web. A subagent sees nothing of this conversation, so each task must stand alone: give paths, context and the answer you want back. Put independent tasks in one call: they run in parallel, cannot see each other's answers, and the call returns when the last one ends unless it runs in the background. Each task is a full agent run with its own token cost, so split work only where the parts are truly independent; work that needs another task's answer goes in a later call.";
+  "Run tasks in subagents: fresh agents, each with its own context and tools, that return only their final answers. Use them for work that would fill your context, such as searching a codebase, reading many files or researching the web. A subagent sees nothing of this conversation, so each task must stand alone: give paths, context and the answer you want back. Put independent tasks in one call: they run in parallel, cannot see each other's answers, and the call returns when the last one ends, unless it runs in the background or the user writes to you meanwhile: then what still runs goes on in the background. Each task is a full agent run with its own token cost, so split work only where the parts are truly independent; work that needs another task's answer goes in a later call.";
 const ADHOC =
   "Without `agent` a task's subagent is general-purpose: Pi's own system prompt, the tools read, grep, find, ls, bash, web_search and web_fetch, your model and your working directory. A task's `role`, `tools`, `model` and `cwd` override what its agent file or that default gives. A task whose tools include edit or write runs alone in its directory tree: another writer for the same directory, or one above or below it, waits until the first ends, even within one call. A writer task with NO cwd runs in its own fresh git worktree cut from HEAD instead of waiting; its writes stay uncommitted, and its answer states the worktree path, branch, and how to inspect and merge them. With `background: true` on the call, it returns at once and each task's answer arrives in a message when its task finishes; keep working meanwhile and never poll for them. A task with `continue: <id>` starts a new run on a finished or stopped subagent's saved session, reusing its tools, model and directory: give a fresh prompt only. Ids are the 8-char id shown with each task, and they are valid only while the current session lives. Not in print mode (`pi -p`): the session ends after one turn and the answer would be lost.";
 
@@ -207,7 +207,7 @@ function callRow({ args, settled }: ToolView<Static<typeof Params>>): Row {
   const [only] = lanes ?? [];
   if (!lanes || !only) return refusedRow(args, settled);
   const branchOf = (i: number) => (i === lanes.length - 1 ? "last" : "mid");
-  const movedBy = lanes.find((run) => run.movedBy)?.movedBy;
+  const movedBy = lanes.map((run) => run.movedBy).find(isMovedBy);
   const why = movedBy
     ? [{ text: MOVED_WHY[movedBy], kind: "explain" } as const]
     : [];
@@ -317,9 +317,16 @@ export function registerSubagent(
       return { ...args, tasks } as Static<typeof Params>;
     },
     prepareLoadout: () => ({ descriptions: { subagent: description } }),
-    async execute(_toolCallId, { tasks, background }, signal, _onUpdate, ctx) {
+    async execute(toolCallId, { tasks, background }, signal, _onUpdate, ctx) {
       if (!background) {
-        const { runs: ran, ended, moved } = await runs.run(tasks, signal, ctx);
+        const {
+          runs: ran,
+          ended,
+          moved,
+        } = await runs.run(tasks, signal, ctx, {
+          // Another tool made the call: it waits for the answers and never reads the message
+          canMove: !toolCallId.includes("/"),
+        });
         // Every task's spend, failed and stopped ones too, so the session counts all of it.
         const usages = ended.flatMap(({ usage }) => usage ?? []);
         return {

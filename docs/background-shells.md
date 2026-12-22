@@ -11,9 +11,9 @@ is not lost to a timeout or a wait: it can keep running, and the model is told w
 - <a id="freeing"></a>**Writing frees the session.** Send a message while a command or subagents run
   and you get your answer now: the work moves to the background and the model reads your message
   next. A command moves once it has run for 3 s, and its `timeout`, short ones included, goes with
-  it; every subagent call moves, and returns the answers it already has. `alt+w` does the same when
+  it; a subagent call moves at any age, and returns the answers it already has. `alt+w` does the same when
   you have nothing to ask, whatever the command's age. Neither moves a
-  `git commit`, `push`, `merge` or `rebase`, or a call made by another tool. A follow-up (`alt+enter`) moves nothing, nor
+  `git commit`, `push`, `pull`, `merge` or `rebase`, or a call made by another tool. A follow-up (`alt+enter`) moves nothing, nor
   does a slash command that runs at once; a message from another session doesn't either, but one you
   send from vaka does.
 - **`background: true`** starts the command as a job and returns at once, for servers, watchers

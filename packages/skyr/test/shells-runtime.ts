@@ -301,18 +301,19 @@ export function skyrServesBash(session: AgentSession): boolean {
   );
 }
 
-/** A tool that runs `bash` with `args` as a nested call, as a codemode script does; its text is `show(outcome)`. */
+/** A tool that runs `tool` with `args` as a nested call, as a codemode script does; its text is `show(outcome)`. */
 export function nestTool(
   args: Record<string, unknown>,
   show: (outcome: unknown) => unknown = (outcome) => outcome,
+  tool = "bash",
 ): ToolDefinition {
   return defineTool({
     name: "nest",
     label: "nest",
-    description: "Runs bash as a nested call.",
+    description: "Runs another tool as a nested call.",
     parameters: Type.Object({}),
     async execute(_id, _params, _signal, _onUpdate, ctx) {
-      const outcome = await ctx.executeTool("bash", args);
+      const outcome = await ctx.executeTool(tool, args);
       return {
         content: [{ type: "text", text: JSON.stringify(show(outcome)) }],
         details: undefined,

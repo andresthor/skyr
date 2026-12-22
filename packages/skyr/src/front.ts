@@ -1,7 +1,7 @@
 /**
  * What the user does to the run in front of them: writes a message that waits behind its tools,
  * asks for its work to move to the background, or stops it. A running call that can move holds a
- * place here; when it may move, and who counts as the user, is decided here alone.
+ * place here and is told when to; which calls hold one, and from what age, is the caller's choice.
  */
 import type {
   ExtensionAPI,
@@ -18,11 +18,17 @@ export const MOVED_WHY: Record<MovedBy, string> = {
   key: "moved by you",
 };
 
+/** Whether a saved value is one this version knows; a later skyr may have written another. */
+export const isMovedBy = (value: unknown): value is MovedBy =>
+  typeof value === "string" && Object.hasOwn(MOVED_WHY, value);
+
 /** Not bound in Pi or pi-tui by default. */
 const MOVE_KEY = "alt+w";
 /** Pi queues a message only after every extension's `input` handler; until then nothing waits. */
 const QUEUE_POLL_MS = 50;
 const QUEUE_WAIT_MS = 2_000;
+/** A move can fail, when `ps` is slow for one; the message still waits, so it is asked for again. */
+const RETRY_MS = 3_000;
 
 export interface Front {
   /**
@@ -51,6 +57,15 @@ interface Sent {
   timer?: ReturnType<typeof setTimeout>;
 }
 
+/** Read from the session, since a reload drops what the last load remembered. */
+function lastRunStopped(ctx: Pick<ExtensionContext, "sessionManager">) {
+  const messages = ctx.sessionManager
+    .getBranch()
+    .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const last = messages.at(-1);
+  return last?.role === "assistant" && last.stopReason === "aborted";
+}
+
 /** Call before the features register: its `agent_settled` must run before theirs. */
 export function createFront(
   pi: Pick<ExtensionAPI, "on" | "events" | "registerShortcut">,
@@ -75,11 +90,16 @@ export function createFront(
 
   const moveForTyped = (call: Held) => {
     clearTimeout(call.timer);
-    const early = call.from - Date.now();
-    if (early > 0) {
-      call.timer = setTimeout(() => moveForTyped(call), early);
+    const again = (ms: number) => {
+      call.timer = setTimeout(() => moveForTyped(call), ms);
       call.timer.unref();
-    } else if (waits()) call.move("typed");
+    };
+    const early = call.from - Date.now();
+    if (early > 0) again(early);
+    else if (waits()) {
+      again(RETRY_MS);
+      call.move("typed");
+    }
   };
 
   const drop = (gone: (message: Sent) => boolean) => {
@@ -101,8 +121,9 @@ export function createFront(
     drop(() => true);
     stopped = false;
   };
-  pi.on("session_start", (_event, ctx) => {
+  pi.on("session_start", (event, ctx) => {
     forget();
+    stopped = event.reason === "reload" && lastRunStopped(ctx);
     context = ctx;
     fromVaka ??= followVaka(pi.events);
   });
@@ -137,11 +158,11 @@ export function createFront(
   });
   pi.registerShortcut(MOVE_KEY, {
     description:
-      "Move the running commands and subagents to the background (not a git commit, push, merge or rebase)",
+      "Move the running commands and subagents to the background (not a git commit, push, pull, merge or rebase)",
     handler: (ctx) => {
       if (held.size === 0)
         ctx.ui.notify(
-          "Nothing in front can move to the background; a git commit, push, merge or rebase stays.",
+          "Nothing in front can move to the background; a git commit, push, pull, merge or rebase stays.",
           "info",
         );
       for (const call of [...held]) call.move("key");

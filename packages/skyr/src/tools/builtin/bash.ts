@@ -1,6 +1,6 @@
 /** The ledger row of Pi's `bash`, and of the job skyr's `bash` moves to the background. */
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { MOVED_WHY, type MovedBy } from "../../front.js";
+import { isMovedBy } from "../../front.js";
 import { isShellSnapshot, titleOf } from "../../shells/store.js";
 import { shellRow } from "../../shells/view.js";
 import { glyphsOf, tierOf } from "../../ui/caps.js";
@@ -69,9 +69,6 @@ const BASH_DETAILS = {
   truncation: "truncation",
   fullOutputPath: "string",
 } as const;
-
-const isMovedBy = (value: unknown): value is MovedBy =>
-  typeof value === "string" && Object.hasOwn(MOVED_WHY, value);
 
 export function bashView({
   args,

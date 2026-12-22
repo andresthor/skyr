@@ -419,6 +419,10 @@ test("a finished call of several tasks leads with their outcomes, then draws a r
     ['├ • "look"', "abcdef01"],
     ['└ • scout "look"', "abcdef01"],
   ]);
+  // A later skyr's reason reads as none
+  expect(
+    cells(rows([started, { ...started, movedBy: "unheard of" }])[0]).at(-1),
+  ).toBe("answers arrive here");
   // A call the user freed: what it had, beside what moved
   const [movedHead, ...movedLanes] = rows([
     ended,

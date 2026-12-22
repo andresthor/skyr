@@ -18,7 +18,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 import type { BarHandle } from "../chrome/bar.js";
-import type { Front, MovedBy } from "../front.js";
+import { type Front, isMovedBy, type MovedBy } from "../front.js";
 import type { PiModule } from "../pi.js";
 import type { StartNotice } from "../start-notice.js";
 import { publishTasks, type TaskRef } from "../tengi.js";
@@ -435,7 +435,7 @@ export function wireShells(
             "tengi:task": TaskRef;
           } = {
             job: snapshotOf(job),
-            ...(by === "typed" || by === "key" ? { movedBy: by } : {}),
+            ...(isMovedBy(by) ? { movedBy: by } : {}),
             "tengi:task": { source: TASK_SOURCE, id: job.id },
           };
           return {

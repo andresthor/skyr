@@ -75,6 +75,7 @@ function lineEditor<E extends CustomEditor>(
     paint,
     working,
     ownFrames: () => ownFrames,
+    parked: () => false,
     notify,
   });
   const ed = new Editor(

@@ -14,7 +14,11 @@ import type {
   ExtensionUIContext,
   KeybindingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
+import {
+  stripTerminalSequences,
+  type TuiMouseEvent,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
 import { glyphsOf } from "../ui/caps.js";
 import { fitToWidth } from "../ui/fit.js";
 import { formatElapsed } from "../ui/format.js";
@@ -42,6 +46,8 @@ export interface WorkingLineDeps {
   readonly working: Working;
   /** The exact frames the chrome last gave Pi's loader; any other working indicator is not skyr's. */
   readonly ownFrames: () => readonly string[];
+  /** Whether a draft is parked, which the editor's top rule says. */
+  readonly parked: () => boolean;
   /** Tells the user once that the line stopped drawing. */
   readonly notify: ExtensionUIContext["notify"];
 }
@@ -52,6 +58,10 @@ type Part = readonly [plain: string, token: Token];
 
 const widthOf = (parts: readonly Part[]) =>
   parts.reduce((sum, [plain]) => sum + visibleWidth(plain), 0);
+
+const PARKED = "draft parked";
+/** Rule left of the mark's right end. */
+const AFTER_MARK = 5;
 
 /** Below this many terminal rows the editor needs the room more than a line does. */
 const MIN_ROWS = 12;
@@ -65,7 +75,7 @@ const PROBE_WIDTH = 500;
  */
 export function withWorkingLine<B extends EditorClass>(
   Base: B,
-  { paint, working, ownFrames, notify }: WorkingLineDeps,
+  { paint, working, ownFrames, parked, notify }: WorkingLineDeps,
 ): B {
   const glyphs = glyphsOf(paint.mode);
 
@@ -112,7 +122,17 @@ export function withWorkingLine<B extends EditorClass>(
       );
       this.head = line === undefined ? 0 : 1;
       const body = super.render(width);
+      if (parked()) this.markRule(body, width);
       return line === undefined ? body : [line, ...body];
+    }
+
+    /** Writes the mark into the top rule, unless the rule already says something. */
+    private markRule(body: string[], width: number): void {
+      const left = width - PARKED.length - AFTER_MARK - 2;
+      const rule = stripTerminalSequences(body[0] ?? "");
+      if (left < AFTER_MARK || rule !== "─".repeat(width)) return;
+      const mark = styled(paint, PARKED, { fg: paint.theme.colors.muted });
+      body[0] = `${this.borderColor("─".repeat(left))} ${mark} ${this.borderColor("─".repeat(AFTER_MARK))}`;
     }
 
     // A click on the line becomes a click above the editor's first row, which it absorbs

@@ -80,7 +80,7 @@ What changes on your screen:
 
 | Piece | What it does | Details |
 | --- | --- | --- |
-| Editor | a working line with a spinner, the run's time and the interrupt key; `/reload` keeps the draft and refills ↑ history | [docs/editor.md](docs/editor.md) |
+| Editor | a working line with a spinner, the run's time and the interrupt key; `alt+p` parks a draft; ↑ reaches earlier sessions' prompts | [docs/editor.md](docs/editor.md) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
 | Session names | a short name after the first finished task, never over one you gave | [docs/session-names.md](docs/session-names.md) |

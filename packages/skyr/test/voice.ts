@@ -400,6 +400,7 @@ export function registeredVoice(
     bar: o.bar ?? createBar(() => false),
     mode: o.mode,
     ownFrames: () => loaderIndicator(testPaint(o.mode)).frames ?? [],
+    parked: () => false,
   });
   wireVoice(pi, host, { fetch: signIn, ...o });
   // Pi runs the chrome's mount and then voice's handler, each awaited; one fake handler composes them

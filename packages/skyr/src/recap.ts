@@ -18,7 +18,8 @@ import { fitToWidth } from "./ui/fit.js";
 import { type Paint, styled } from "./ui/palette.js";
 import { oneLine } from "./ui/text.js";
 
-const ENTRY = "recap";
+const ENTRY = "skyr.recap";
+const KIND = "recap";
 const AWAY_MS = 3_600_000;
 const MESSAGES = 8;
 const INPUT_CHARS = 1_000;
@@ -70,6 +71,27 @@ function lastTurns(said: readonly Said[]): string {
     .join("\n\n");
 }
 
+/**
+ * The provider of the model the branch was last on, by Pi's own rule: the last one chosen, else
+ * the one that answered, unless a virtual model picked that one.
+ */
+function lastProvider(
+  branch: readonly SessionEntry[],
+  models: ExtensionContext["modelRegistry"],
+): string | undefined {
+  let answered: string | undefined;
+  for (const entry of [...branch].reverse()) {
+    if (entry.type === "model_change") {
+      const { provider, modelId } = entry;
+      const virtual = models.find(provider, modelId)?.api === "pi-virtual";
+      return answered === undefined || virtual ? provider : answered;
+    }
+    if (entry.type === "message" && entry.message.role === "assistant")
+      answered ??= entry.message.provider;
+  }
+  return answered;
+}
+
 /** Whether the branch already shows a recap of where it now ends. */
 function recapped(branch: readonly SessionEntry[]): boolean {
   for (const entry of [...branch].reverse()) {
@@ -103,14 +125,25 @@ function recapLines({ did, next }: Recap, theme: Theme): Component {
   };
 }
 
+/** What the recap itself writes to the session: its lines, and what its call cost. */
+const isOwn = (entry: SessionEntry) =>
+  (entry.type === "custom" && entry.customType === ENTRY) ||
+  (entry.type === "usage" && entry.kind === KIND);
+
 /**
- * Puts a session file's modification time back to what it is now. `pi -c` opens the file changed
- * last, and looking at an old session must not make it that one.
+ * Puts a session file's modification time back to what it is now, unless more than the recap has
+ * been written by then. `pi -c` opens the file changed last, and looking at an old session must
+ * not make it that one.
  */
-function keepFileTime(path: string | undefined): () => void {
+function keepFileTime(session: ExtensionContext["sessionManager"]): () => void {
+  const path = session.getSessionFile();
   if (!path) return () => {};
   const { atime, mtime } = statSync(path);
-  return () => utimesSync(path, atime, mtime);
+  const before = session.getEntries().length;
+  return () => {
+    if (session.getEntries().slice(before).every(isOwn))
+      utimesSync(path, atime, mtime);
+  };
 }
 
 async function recap(
@@ -120,9 +153,9 @@ async function recap(
   signal: AbortSignal,
 ): Promise<void> {
   try {
-    const restore = keepFileTime(ctx.sessionManager.getSessionFile());
+    const restore = keepFileTime(ctx.sessionManager);
     const { text } = await sideCall(pi, ctx, {
-      kind: ENTRY,
+      kind: KIND,
       messages: [
         { role: "system", content: INSTRUCTION, timestamp: 0 },
         { role: "user", content: turns, timestamp: Date.now() },
@@ -130,9 +163,7 @@ async function recap(
       thinking: "off",
       maxTokens: REPLY_TOKENS,
       signal,
-    }).finally(() => {
-      if (!signal.aborted) restore();
-    });
+    }).finally(restore);
     const lines = parse(text);
     if (!lines || signal.aborted) return;
     pi.appendEntry(ENTRY, lines);
@@ -151,6 +182,7 @@ export function registerRecap(pi: ExtensionAPI): void {
   };
   // A recap that arrives after work has resumed, or on another branch, describes the past
   pi.on("input", drop);
+  pi.on("user_bash", drop);
   pi.on("agent_start", drop);
   pi.on("session_tree", drop);
   pi.on("session_shutdown", drop);
@@ -161,6 +193,8 @@ export function registerRecap(pi: ExtensionAPI): void {
     const branch = ctx.sessionManager.getBranch();
     const said = saidOn(branch);
     const last = said.at(-1);
+    // Without the session's own model Pi falls back to another, whose provider was sent none of this
+    if (ctx.model.provider !== lastProvider(branch, ctx.modelRegistry)) return;
     if (!last || Date.now() - last.timestamp <= AWAY_MS || recapped(branch))
       return;
     drop();

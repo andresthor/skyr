@@ -6,9 +6,10 @@ never sent to the model.
 
 The session starts without waiting for them. A prompt sent before they arrive drops them, as does a
 move in the session tree. A recap already shown for where the session ends is not made again.
-`/reload` and `/fork` make none. Looking at an old session this way does not make it the one `pi -c`
-opens next. A call that gives no usable lines shows nothing and is made again the next time the
-session is opened.
+`/reload` and `/fork` make none, and neither does a session that opens on another provider than it
+was last on, which has not seen the conversation. Looking at an old session this way does not make
+it the one `pi -c` opens next. A call that gives no usable lines shows nothing and is made again the
+next time the session is opened.
 
 ## What is sent, and what it costs
 

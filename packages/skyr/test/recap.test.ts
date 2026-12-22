@@ -34,6 +34,13 @@ const isRecap = (context: TranscriptContext) =>
 const isNaming = (context: TranscriptContext) =>
   system(context).startsWith("You name coding sessions");
 
+/** Fakes only these from now on; vitest ignores a second call while timers are faked. */
+function fake(...toFake: ("Date" | "setTimeout" | "clearTimeout")[]) {
+  const now = Date.now();
+  vi.useRealTimers();
+  vi.useFakeTimers({ toFake, now });
+}
+
 /** A session with one finished task, left `away` minutes ago. */
 async function left(
   o: {
@@ -61,19 +68,21 @@ async function left(
   const entries = () => session.sessionManager.getEntries();
   const recaps = () =>
     entries().filter(
-      (e): e is CustomEntry => e.type === "custom" && e.customType === "recap",
+      (e): e is CustomEntry =>
+        e.type === "custom" && e.customType === "skyr.recap",
     );
   const calls = () => parent.requests.filter(isRecap);
+  // Watched where it is made: a request dropped at once never reaches the model's side
+  const asked = vi.spyOn(
+    session.extensionRunner.createContext().modelRegistry,
+    "streamSimple",
+  );
   /** Emits the start, and lets the wait before the call pass. */
   const start = async (reason: SessionStartEvent["reason"] = "startup") => {
-    vi.useFakeTimers({
-      toFake: ["Date", "setTimeout", "clearTimeout"],
-      now: Date.now(),
-    });
+    fake("Date", "setTimeout", "clearTimeout");
     await session.extensionRunner.emit({ type: "session_start", reason });
     vi.advanceTimersByTime(500);
-    const now = Date.now();
-    vi.useFakeTimers({ toFake: ["Date"], now });
+    fake("Date");
   };
   /** Settles once `count` recap calls have been recorded and acted on. */
   const answered = (count = 1) =>
@@ -84,10 +93,10 @@ async function left(
     );
   /** The saved entry as Pi's transcript would draw it, if it would draw anything. */
   const draw = (data: unknown, width = 80) => {
-    const render = session.extensionRunner.getEntryRenderer("recap")!;
+    const render = session.extensionRunner.getEntryRenderer("skyr.recap")!;
     const entry = {
       type: "custom",
-      customType: "recap",
+      customType: "skyr.recap",
       data,
       id: "r1",
       parentId: null,
@@ -99,7 +108,7 @@ async function left(
       piTheme(),
     )?.render(width);
   };
-  return { ...parent, options, recaps, calls, start, answered, draw };
+  return { ...parent, options, recaps, calls, asked, start, answered, draw };
 }
 
 test.each(["startup", "resume"] as const)(
@@ -123,16 +132,14 @@ test.each(["reload", "fork", "new"] as const)(
   async (reason) => {
     const s = await left();
     await s.start(reason);
-    await s.session.prompt("on");
-    expect(s.calls()).toEqual([]);
+    expect(s.asked).not.toHaveBeenCalled();
   },
 );
 
 test("a session left under an hour gives none", async () => {
   const s = await left({ away: 59 });
   await s.start();
-  await s.session.prompt("on");
-  expect(s.calls()).toEqual([]);
+  expect(s.asked).not.toHaveBeenCalled();
 });
 
 test.each(["print", "json", "rpc"] as const)(
@@ -140,8 +147,7 @@ test.each(["print", "json", "rpc"] as const)(
   async (mode) => {
     const s = await left({ mode });
     await s.start();
-    await s.session.prompt("on");
-    expect(s.calls()).toEqual([]);
+    expect(s.asked).not.toHaveBeenCalled();
   },
 );
 
@@ -189,19 +195,15 @@ test("the start does not wait, and a prompt sent first drops the recap", async (
 
 test("a prompt that comes with the start, as in `pi -c go`, costs no recap call", async () => {
   const s = await left();
-  vi.useFakeTimers({
-    toFake: ["Date", "setTimeout", "clearTimeout"],
-    now: Date.now(),
-  });
+  fake("Date", "setTimeout", "clearTimeout");
   await s.session.extensionRunner.emit({
     type: "session_start",
     reason: "startup",
   });
   await s.session.extensionRunner.emit({ type: "agent_start" });
   vi.advanceTimersByTime(5_000);
-  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
-  await s.session.prompt("on");
-  expect(s.calls()).toEqual([]);
+  fake("Date");
+  expect(s.asked).not.toHaveBeenCalled();
 });
 
 test("looking at an old session does not make it the one changed last", async () => {
@@ -213,6 +215,64 @@ test("looking at an old session does not make it the one changed last", async ()
   await s.answered();
   await vi.waitFor(() => expect(s.recaps()).toHaveLength(1));
   expect(statSync(file).mtime).toEqual(long);
+});
+
+test("leaving an old session while its recap is made does not make it the one changed last", async () => {
+  const held = hold();
+  const s = await left({ recap: held.step });
+  const file = s.session.sessionManager.getSessionFile()!;
+  const long = new Date("2026-02-01T00:00:00Z");
+  utimesSync(file, long, long);
+  await s.start();
+  await held.entered;
+  await s.session.extensionRunner.emit({
+    type: "session_shutdown",
+    reason: "quit",
+  });
+  await s.answered();
+  await vi.waitFor(() => expect(statSync(file).mtime).toEqual(long));
+});
+
+test("work done while the recap is made keeps its own file time", async () => {
+  let work = () => {};
+  const s = await left({
+    recap: () => {
+      work();
+      return fauxAssistantMessage(REPLY);
+    },
+  });
+  work = () => s.session.setSessionName("renamed");
+  const file = s.session.sessionManager.getSessionFile()!;
+  const long = new Date("2026-02-01T00:00:00Z");
+  utimesSync(file, long, long);
+  await s.start();
+  await vi.waitFor(() => expect(s.recaps()).toHaveLength(1));
+  expect(statSync(file).mtime).not.toEqual(long);
+});
+
+test("a session opened on another provider than it last used sends it nothing", async () => {
+  const s = await left();
+  s.session.sessionManager.appendMessage({
+    ...fauxAssistantMessage("from elsewhere"),
+    provider: "other",
+    timestamp: Date.now() - 61 * MINUTE,
+  });
+  await s.start();
+  expect(s.asked).not.toHaveBeenCalled();
+});
+
+test("a model chosen after another provider's last answer is the session's own", async () => {
+  const s = await left();
+  const manager = s.session.sessionManager;
+  manager.appendMessage({
+    ...fauxAssistantMessage("from elsewhere"),
+    provider: "other",
+    timestamp: Date.now() - 61 * MINUTE,
+  });
+  const { provider, id } = s.session.model!;
+  manager.appendModelChange(provider, id);
+  await s.start();
+  await vi.waitFor(() => expect(s.recaps()).toHaveLength(1));
 });
 
 test("a shutdown stops the call", async () => {

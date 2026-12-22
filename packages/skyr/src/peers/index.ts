@@ -202,8 +202,7 @@ const claudeTargets = (bridge: Bridge, peers: ClaudePeer[]): Target[] =>
   }));
 
 /**
- * The one live peer `to` names: its name or its session id, whole or as shown, else a unique part
- * of its session id of 4 characters or more.
+ * The one live peer `to` names, by `matchPeers`'s rule.
  */
 function resolve(peers: readonly Target[], to: string): Target {
   const matches = matchPeers(peers, to);

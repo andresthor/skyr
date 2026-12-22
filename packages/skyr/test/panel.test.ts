@@ -148,10 +148,11 @@ test("the cancel key closes, settles the box and closes the content once", async
   expect(d.closed).toHaveBeenCalledTimes(1);
 });
 
-test("dispose without done, as on a session switch, closes the content once", async () => {
+test("dispose without done, as on a session switch, closes the content once and settles the box", async () => {
   const d = await open();
   d.component.dispose();
   d.component.dispose();
+  await d.settled;
   expect(d.closed).toHaveBeenCalledTimes(1);
 });
 

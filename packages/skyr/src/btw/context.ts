@@ -20,6 +20,7 @@ export interface Exchange {
 
 const INSTRUCTION =
   "[A side question from the user, asked while you work. Answer it briefly from what you already know from this conversation. You cannot use tools for it: if the answer needs one, say so. Do not go on with the main task. Your answer is shown to the user and is not kept in the conversation.]";
+const NOT_STARTED = "[This call has not started yet.]";
 const NO_OUTPUT = "[This call is still running and has no output yet.]";
 const SO_FAR = "[This call is still running. Its output so far:]";
 // Pi's own wording, so a blocked image reads as it did in the chat's request
@@ -77,13 +78,16 @@ function withOpenCalls(
   if (!last.content.some((c) => c.type === "toolCall" && calls.has(c.id)))
     return messages;
   const answered = new Set(
-    messages.flatMap((m) => (m.role === "toolResult" ? [m.toolCallId] : [])),
+    messages
+      .slice(at + 1)
+      .flatMap((m) => (m.role === "toolResult" ? [m.toolCallId] : [])),
   );
   const open: Message[] = last.content.flatMap((c) => {
     if (c.type !== "toolCall" || answered.has(c.id)) return [];
     const call = calls.get(c.id);
     const output = call?.content ?? [];
-    const note = output.length > 0 ? SO_FAR : NO_OUTPUT;
+    const running = output.length > 0 ? SO_FAR : NO_OUTPUT;
+    const note = call ? running : NOT_STARTED;
     return [
       {
         role: "toolResult",

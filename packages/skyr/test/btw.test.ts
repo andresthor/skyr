@@ -265,6 +265,53 @@ test("a call that ended beside a running one is sent with its result, the runnin
   await box.settled;
 });
 
+test("a call queued behind a running one is not said to be running", async () => {
+  let started!: () => void;
+  let finish!: () => void;
+  const running = new Promise<void>((r) => {
+    started = r;
+  });
+  const done = new Promise<void>((r) => {
+    finish = r;
+  });
+  const queue = defineTool({
+    name: "queue",
+    label: "queue",
+    description: "one at a time",
+    parameters: Type.Object({}),
+    executionMode: "sequential",
+    async execute() {
+      started();
+      await done;
+      return { content: [{ type: "text", text: "ok" }], details: {} };
+    },
+  });
+  let chatTurns = 0;
+  const s = await session(
+    (context) => {
+      if (isSide(context)) return fauxAssistantMessage("yes");
+      return chatTurns++ === 0
+        ? fauxAssistantMessage([
+            fauxToolCall("queue", {}, { id: "q1" }),
+            fauxToolCall("queue", {}, { id: "q2" }),
+          ])
+        : fauxAssistantMessage("finished");
+    },
+    { customTools: [queue] },
+  );
+  const run = s.session.prompt("go");
+  await running;
+  const box = await s.ask("where are you?");
+  await box.shows("f follow up");
+  const [first, second] = s.requests[1]!.messages.slice(-3);
+  expect(textOf(first!)).toContain("still running");
+  expect(textOf(second!)).toContain("has not started");
+  box.press(ESC);
+  await box.settled;
+  finish();
+  await run;
+});
+
 test("a call a killed session left without a result is not said to be running", async () => {
   const s = await session(answering());
   await s.session.prompt("go");
@@ -457,7 +504,11 @@ test("without the terminal UI, or without a model, it only warns", async () => {
 });
 
 /** A `sideCall` against a model of `api`, on a Pi with or without `appendUsage`. */
-async function called(api: string, appendUsage?: ExtensionAPI["appendUsage"]) {
+async function called(
+  api: string,
+  appendUsage?: ExtensionAPI["appendUsage"],
+  baseUrl = "https://api.anthropic.com",
+) {
   const reply = {
     ...fauxAssistantMessage("yes"),
     usage: { ...fauxAssistantMessage("").usage, totalTokens: 5 },
@@ -470,17 +521,29 @@ async function called(api: string, appendUsage?: ExtensionAPI["appendUsage"]) {
     },
   );
   const ctx = {
-    model: { api },
+    model: { api, baseUrl },
     modelRegistry: { streamSimple },
     sessionManager: { getSessionId: () => "s1" },
   } as unknown as ExtensionContext;
-  const { text } = await sideCall({ appendUsage } as ExtensionAPI, ctx, {
-    kind: "btw",
-    messages: [],
-    thinking: "off",
-    signal: new AbortController().signal,
-    onText: () => {},
-  });
+  const { text } = await sideCall(
+    {
+      appendUsage,
+      getSettings: () => ({
+        transport: "sse",
+        httpIdleTimeoutMs: "disabled",
+        thinkingBudgets: { low: 512 },
+        retry: { provider: { maxRetries: 4 } },
+      }),
+    } as unknown as ExtensionAPI,
+    ctx,
+    {
+      kind: "btw",
+      messages: [],
+      thinking: "off",
+      signal: new AbortController().signal,
+      onText: () => {},
+    },
+  );
   return { text, options: streamSimple.mock.calls[0]?.[2] };
 }
 
@@ -496,6 +559,25 @@ test.each([
   const { options } = await called(api);
   expect(options).toMatchObject({ sessionId });
   expect(options).not.toHaveProperty("reasoning");
+});
+
+test("an anthropic-messages gateway without threads gets the chat's id, which routes to its cache", async () => {
+  const { options } = await called(
+    "anthropic-messages",
+    undefined,
+    "https://api.fireworks.ai/inference",
+  );
+  expect(options).toMatchObject({ sessionId: "s1" });
+});
+
+test("a side call carries the user's request settings, as the chat's requests do", async () => {
+  const { options } = await called("openai-codex-responses");
+  expect(options).toMatchObject({
+    transport: "sse",
+    thinkingBudgets: { low: 512 },
+    maxRetries: 4,
+    timeoutMs: 2_147_483_647,
+  });
 });
 
 test("on a Pi with no appendUsage, or one whose session has gone, it still answers", async () => {

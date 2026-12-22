@@ -8,10 +8,10 @@ import { oneLine } from "./ui/text.js";
 
 type Stream = ReturnType<ModelRegistry["streamSimple"]>;
 type Reply = Awaited<ReturnType<Stream["result"]>>;
+type Model = Parameters<ModelRegistry["streamSimple"]>[0];
 type Messages = Parameters<ModelRegistry["streamSimple"]>[1]["messages"];
 
-// These read the session id only as a cache routing key, so sharing the chat's hits its cache.
-// Elsewhere a shared id would take the chat's server-side thread or socket.
+// These read the session id only as a cache routing key.
 const CACHE_KEY_ONLY: ReadonlySet<string> = new Set([
   "openai-completions",
   "openai-responses",
@@ -20,6 +20,9 @@ const CACHE_KEY_ONLY: ReadonlySet<string> = new Set([
 ]);
 
 const ERROR_CHARS = 200;
+// What Pi's chat requests wait at most when no setting says otherwise, and its "never"
+const IDLE_TIMEOUT_MS = 300_000;
+const NO_TIMEOUT_MS = 2_147_483_647;
 
 /**
  * Sends `messages` to the session's model and records what it cost as a `kind` usage entry.
@@ -48,8 +51,9 @@ export async function sideCall(
     { messages: o.messages },
     {
       ...(o.thinking === "off" ? {} : { reasoning: o.thinking }),
-      sessionId: CACHE_KEY_ONLY.has(model.api) ? id : `${id}:${o.kind}`,
+      sessionId: sharesId(model) ? id : `${id}:${o.kind}`,
       signal: o.signal,
+      ...requestSettings(pi.getSettings()),
     },
   );
   for await (const event of stream)
@@ -79,6 +83,37 @@ export async function sideCall(
       reply.stopReason === "length"
         ? `${text}\n\n[cut off at the output limit]`
         : text,
+  };
+}
+
+/**
+ * Whether the side call can go under the chat's session id, which routes it to the chat's cache.
+ * Not where the id also names the chat's server-side thread or socket, which it would take.
+ */
+function sharesId(model: Model): boolean {
+  if (model.api !== "anthropic-messages") return CACHE_KEY_ONLY.has(model.api);
+  const { compat } = model;
+  const threads =
+    compat && "supportsMessageThreads" in compat
+      ? compat.supportsMessageThreads
+      : undefined;
+  // Pi's own default for the flag
+  return !(threads ?? model.baseUrl.includes("api.anthropic.com"));
+}
+
+/** The user's request settings, which Pi adds to the chat's own requests only. */
+function requestSettings(settings: ReturnType<ExtensionAPI["getSettings"]>) {
+  const ms = (value: number | string | undefined) =>
+    value === "disabled" ? 0 : value === undefined ? undefined : Number(value);
+  const provider = settings.retry?.provider;
+  const idle = ms(settings.httpIdleTimeoutMs) ?? IDLE_TIMEOUT_MS;
+  return {
+    thinkingBudgets: settings.thinkingBudgets,
+    transport: settings.transport,
+    websocketConnectTimeoutMs: ms(settings.websocketConnectTimeoutMs),
+    timeoutMs: provider?.timeoutMs ?? (idle === 0 ? NO_TIMEOUT_MS : idle),
+    maxRetries: provider?.maxRetries,
+    maxRetryDelayMs: provider?.maxRetryDelayMs,
   };
 }
 

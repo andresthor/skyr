@@ -178,13 +178,9 @@ export async function runChild(
       onEvent,
     });
   } catch (error: unknown) {
-    result = failed(
-      terminated
-        ? "stopped"
-        : error instanceof Error
-          ? error.message
-          : String(error),
-    );
+    result = terminated
+      ? { ...failed("stopped"), status: "aborted" }
+      : failed(error instanceof Error ? error.message : String(error));
   }
   stopped = true;
   clearInterval(tick);

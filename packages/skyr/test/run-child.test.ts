@@ -102,6 +102,19 @@ test("a clean run writes the heartbeat counters and then result.json on disk, wi
   expect(stored.error).toBeUndefined();
 });
 
+test("a child stopped while it is still loading reports that it was stopped, not that it failed", async () => {
+  const dir = jobDir();
+  await writeFile(join(dir, "spec.json"), specOf(), "utf8");
+  const before = process.listeners("SIGTERM");
+  const running = runChild(dir, { providers });
+  const added = () =>
+    process.listeners("SIGTERM").find((fn) => !before.includes(fn));
+  while (!added()) await new Promise((resolve) => setImmediate(resolve));
+  // Called, not emitted: the test runner listens for the signal too
+  added()?.("SIGTERM");
+  expect((await running).status).toBe("aborted");
+});
+
 test("a result.json that cannot be written becomes a failed child that says why", async () => {
   const dir = jobDir();
   await writeFile(join(dir, "spec.json"), specOf(), "utf8");

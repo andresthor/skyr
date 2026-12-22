@@ -73,7 +73,7 @@ async function noticeSeen(parent: Parent): Promise<string> {
 /** The subagent messages in the parent's session record. */
 const delivered = (parent: Pick<Parent, "session">) =>
   parent.session.messages.flatMap((m) =>
-    m.role === "custom" && m.customType === "skyr.subagent" ? [m] : [],
+    m.role === "custom" && m.customType === "skyr.ended" ? [m] : [],
   );
 
 test("a reload tells the parent, in one delivered message, which background subagents it stopped", async () => {

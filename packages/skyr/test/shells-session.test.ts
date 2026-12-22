@@ -375,12 +375,30 @@ test("a quiet survivor of a gone Pi is stopped by another session's sweep and to
   );
 }, 15_000);
 
+test("a start tells a survivor it stopped and a job that ended before in one message, before it returns", async () => {
+  const root = scratchDir("shells");
+  await orphan("sleep 30", { root });
+  const over = await orphan("exit 0", { root, id: "cd34ef56" });
+  await shellOver(over);
+  const h = await harness({ root, hold: true });
+
+  expect(await h.session.start()).toEqual({ running: false });
+
+  expect(h.sent).toHaveLength(1);
+  expect(h.sent[0]?.jobs.map((j) => j.id).sort()).toEqual([
+    "ab12cd34",
+    "cd34ef56",
+  ]);
+  expect(h.sent[0]?.triggerTurn).toBe(false);
+});
+
 test("a session starts without waiting for a survivor that ignores SIGTERM, and its stop waits for it", async () => {
   const root = scratchDir("shells");
   const job = await spawnTrapped("trap '' TERM", { root });
   writeOwner(job, { pid: await deadPid(), token: "no such token" });
   const h = await harness({ root, graceMs: 2_000, hold: true });
-  await h.session.start();
+  // It says so, since nobody may be told yet that nothing runs
+  expect(await h.session.start()).toEqual({ running: true });
   // Inside the grace, so the survivor's stop is still under way
   expect(groupAlive(job.pgid)).toBe(true);
   await h.session.stop();

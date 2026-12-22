@@ -23,13 +23,15 @@ A file goes back only if every change to it since the agent first touched it was
 
 - **You edited it after the agent did.** The whole file stays, the agent's part included.
 - **It came from git:** a command that moved HEAD or the stash, such as `git pull` or
-  `git stash pop`. That includes a file one `bash` call both wrote and committed.
+  `git stash pop`, or that took it out of a stash. That includes a file one `bash` call both wrote
+  and committed.
 - **It was ignored, unreadable or in a nested repo** at some point since.
 - **It may have been moved in** from an ignored folder or from outside the repo, so it could be the
   only copy. A `bash` call that also removed an ignored file or folder keeps everything it wrote,
   because skyr can't tell what that held.
-- **It may hold what was in a file that stays:** the agent copied or renamed one you had edited, or
-  one whose old name you have used again.
+- **It holds what a file that stays has lost,** a whole copy or a line of it, for example because the
+  agent renamed or split a file you had edited. If the agent removed such a file and no line of it
+  can be found, all of the agent's new files stay.
 - **An edit of it was cut short,** so nobody can tell what it wrote.
 
 A file you edited before the agent did goes back to your version. Work by subagents and background
@@ -42,8 +44,11 @@ jobs counts as not the agent's, so it stays, unless it was done while a `bash` c
   own heading, so check those; undoing the rewind brings them back. The same goes for a file you
   save while another extension's dialog holds up a call that you then approve.
 - A file copied in from outside the repo looks like a new one, so it is removed, even if the
-  original is gone by then. So does one copied out of an ignored folder that is still there.
+  original is gone by then. The same goes for one copied out of an ignored folder that is still there.
 - Ignored files, files outside the repo, commits, branches and the stash are never touched.
+- Lines of yours that the agent both moved to another file and changed go with that file, unless it
+  removed yours altogether. So do files from a branch it merged with `--squash` and then deleted.
+  Undoing the rewind brings both back.
 - When a file can't be put back, for example in a read-only folder, that rewind deletes no file.
 - A deleted file comes back with default permissions; only the executable bit is saved.
 - Empty folders are not saved: one the agent removed stays gone, and one it made stays. A folder

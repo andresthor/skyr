@@ -28,6 +28,7 @@ import { errnoOf } from "../errno.js";
 /** How long new sessions join a store, and how long an unused one is kept. */
 const STORE_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
 const TAKE_LIMIT_MS = 5_000;
+const TEXT_LIMIT = 256 * 1024;
 const UNFINISHED_AGE_MS = 60 * 60 * 1000;
 /** How long a repo whose first look took too long is left alone. */
 const SLOW_RETRY_MS = 24 * 60 * 60 * 1000;
@@ -102,6 +103,10 @@ export interface SnapshotStore {
   /** Which of `oids` the store does not hold. */
   missing(oids: readonly string[]): Promise<string[]>;
   blob(oid: string): Promise<Buffer>;
+  /** The contents of `oids`, without those that are binary, over 256 KiB or not in the store. */
+  texts(oids: readonly string[]): Promise<Map<string, string>>;
+  /** Blob ids of every file version in the repo's stashes. */
+  stashed(): Promise<Set<string>>;
   /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
   hides(snapshot: Snapshot, path: string): Promise<boolean>;
   /** Stops whatever git is doing and leaves one index behind for the next session. */
@@ -128,7 +133,8 @@ function git(args: readonly string[], call: GitCall) {
       args,
       {
         cwd: call.cwd,
-        env: { ...env, LC_ALL: "C", ...call.env },
+        // A repo's config can name a command as the remote to fetch missing objects from
+        env: { ...env, LC_ALL: "C", GIT_ALLOW_PROTOCOL: "none", ...call.env },
         encoding: "buffer",
         maxBuffer: Number.POSITIVE_INFINITY,
         ...(call.signal ? { signal: call.signal } : {}),
@@ -170,6 +176,11 @@ const LIST_TRACKED_IGNORED = [
 
 const LIST_STASHES = [
   ...["-c", "log.showSignature=false", "stash", "list", "--format=%H"],
+];
+
+const RAW_STASHES = [
+  ...["-c", "log.showSignature=false", "stash", "list", "--raw", "--no-abbrev"],
+  ...["--no-renames", "--format=%P"],
 ];
 
 const LIST_KNOWN_IGNORED = [
@@ -527,6 +538,62 @@ export async function openSnapshots(
   const blob = async (oid: string) =>
     (await run(["cat-file", "blob", oid])).stdout;
 
+  const sizes = async (oids: readonly string[]) =>
+    (
+      await run(["cat-file", "--batch-check"], {
+        input: oids.map((oid) => `${oid}\n`).join(""),
+      })
+    ).stdout
+      .toString()
+      .trimEnd()
+      .split("\n")
+      .map((line) => line.split(" "));
+
+  async function texts(oids: readonly string[]) {
+    const small = (await sizes(oids)).filter(
+      ([, type, size]) => type === "blob" && Number(size) <= TEXT_LIMIT,
+    );
+    const { stdout } = await run(["cat-file", "--batch"], {
+      input: small.map(([oid]) => `${oid}\n`).join(""),
+    });
+    const found = new Map<string, string>();
+    let at = 0;
+    for (const [oid = "", , size] of small) {
+      const start = stdout.indexOf("\n", at) + 1;
+      const content = stdout.subarray(start, start + Number(size));
+      if (!content.includes(0)) found.set(oid, content.toString());
+      at = start + Number(size) + 1;
+    }
+    return found;
+  }
+
+  async function stashed() {
+    const signal = AbortSignal.any([
+      closing.signal,
+      AbortSignal.timeout(TAKE_LIMIT_MS),
+    ]);
+    const raw = (await git(RAW_STASHES, { cwd: root, signal })).stdout;
+    const text = raw.toString();
+    // The third parent, where a stash has one, is a commit of its untracked files alone
+    const untracked = [
+      ...text.matchAll(/^[0-9a-f]{40,} [0-9a-f]{40,} ([0-9a-f]{40,})$/gm),
+    ].map(([, commit]) => `${commit}\n`);
+    const listed =
+      untracked.length === 0
+        ? ""
+        : (
+            await git(["diff-tree", "--stdin", "--root", "-r", "--raw"], {
+              cwd: root,
+              signal,
+              input: untracked.join(""),
+            })
+          ).stdout.toString();
+    const versions = `${text}\n${listed}`.matchAll(
+      /^:\d+ \d+ [0-9a-f]+ ([0-9a-f]{40}) /gm,
+    );
+    return new Set([...versions].map(([, oid = ""]) => oid));
+  }
+
   const hiddenLists = new Map<string, Promise<Set<string>>>();
   const listOf = (oid: string) => {
     let list = hiddenLists.get(oid);
@@ -594,16 +661,14 @@ export async function openSnapshots(
         };
       }),
     async missing(oids) {
-      const { stdout } = await run(["cat-file", "--batch-check"], {
-        input: oids.map((oid) => `${oid}\n`).join(""),
-      });
-      return stdout
-        .toString()
-        .split("\n")
-        .filter((line) => line.endsWith(" missing"))
-        .map((line) => line.slice(0, -" missing".length));
+      const found = await sizes(oids);
+      return found.flatMap(([oid, state]) =>
+        oid && state === "missing" ? [oid] : [],
+      );
     },
     blob,
+    texts,
+    stashed,
     hides,
     async close() {
       closing.abort();

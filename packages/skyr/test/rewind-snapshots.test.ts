@@ -302,6 +302,52 @@ test("no command a repo's own config names is run, the repo's or a nested one's"
   expect(existsSync(ran)).toBe(false);
 });
 
+test("a repo's config can't have a command run as the remote of missing objects", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const ran = join(scratchDir("rewind-ran-"), "ran");
+  put(repo, { ".gitignore": "x\n" });
+  git(repo, "add", ".gitignore");
+  const blob = git(repo, "rev-parse", ":.gitignore").trim();
+  git(repo, "update-index", "--skip-worktree", ".gitignore");
+  rmSync(join(repo, ".gitignore"));
+  rmSync(join(repo, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+  const spy = join(scratchDir("rewind-spy-"), "spy");
+  writeFileSync(spy, `#!/bin/sh\ntouch '${ran}'\n`);
+  chmodSync(spy, 0o755);
+  for (const [key, value] of [
+    ["core.repositoryFormatVersion", "1"],
+    ["extensions.partialClone", "origin"],
+    ["remote.origin.promisor", "true"],
+    ["remote.origin.url", `ext::${spy}`],
+    ["protocol.ext.allow", "always"],
+  ])
+    git(repo, "config", key ?? "", value ?? "");
+  const store = await openSnapshots(scratchDir("rewind-agent-"), repo).catch(
+    () => undefined,
+  );
+  await store?.take();
+  expect(existsSync(ran)).toBe(false);
+  // The same repo does run it for a git that may use any remote
+  try {
+    git(repo, "ls-files", "--cached", "--ignored", "--exclude-standard");
+  } catch {}
+  expect(existsSync(ran)).toBe(true);
+});
+
+test("only small text is read back as text", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { text: "héé\n\n", binary: "a\0b", big: "x".repeat(300_000) });
+  const changes = await changesBetween(store, a, await store.take());
+  const oids = changes.flatMap(({ after }) =>
+    after && after !== "unseen" ? [after.oid] : [],
+  );
+  expect(oids).toHaveLength(3);
+  const texts = await store.texts([...oids, "1".repeat(40)]);
+  expect([...texts.values()]).toEqual(["héé\n\n"]);
+});
+
 test("a repo without a commit inside this one does not stop the saving", async () => {
   const repo = gitRepo("rewind-repo-");
   put(repo, { "nested/x.txt": "1" });

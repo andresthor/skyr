@@ -2,9 +2,14 @@
  * Decides which files a rewind may take back. A file goes back only if every change to it since
  * the agent first touched it was the agent's; whatever is unclear is kept and named.
  */
+import {
+  findHolders,
+  type GoingFile,
+  oidOf,
+  type StayingFile,
+} from "./holders.js";
 import { type FileReturn, type KeptFile, NOT_FIRST } from "./restore.js";
 import {
-  type FileChange,
   type Sight,
   type Snapshot,
   type SnapshotStore,
@@ -84,16 +89,11 @@ interface Track {
   others?: string;
   /** Why nobody can tell what to go back to. */
   unclear?: string;
-  /** Contents it had that are the user's, or that the agent made out of the user's. */
-  yours: Set<string>;
-  /** Contents the agent's commands left in it; its edits copy nothing. */
-  left: Set<string>;
+  /** Contents it had that were the user's, or had the user's work in them. */
+  yours: string[];
+  /** The agent took it away, and nobody brought it back. */
+  removed: boolean;
 }
-
-/** Many unrelated files are empty, and nothing is lost with one. */
-const EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
-const oidOf = (at: Sight) =>
-  at === null || at === "unseen" || at.oid === EMPTY ? undefined : at.oid;
 
 const ELSEWHERE = "it may have come from outside the saved files";
 const BY_GIT = "a command that also ran git changed it";
@@ -105,7 +105,7 @@ const NOT_SEEN = "it was ignored or unreadable for a while";
  * What happened between them, and in any stretch that is missing, counts as the user's.
  */
 export async function planRewind(
-  store: Pick<SnapshotStore, "changes" | "hides">,
+  store: Pick<SnapshotStore, "changes" | "hides" | "texts">,
   start: Snapshot,
   stretches: readonly Stretch[],
   now: Snapshot,
@@ -121,8 +121,6 @@ export async function planRewind(
 
   const tracks = new Map<string, Track>();
   const unsaved = new Set<string>();
-  /** Per command: the paths that went away in it, and those it made or changed. */
-  const moves: { gone: FileChange[]; made: FileChange[] }[] = [];
   const found = await store.changes(spans.map(({ pair }) => pair));
   for (const [i, { pair, work }] of spans.entries()) {
     const changes = found[i] ?? [];
@@ -130,18 +128,22 @@ export async function planRewind(
       const track = tracks.get(path) ?? {
         start: before,
         now: after,
-        yours: new Set([oidOf(before)].filter((oid) => oid !== undefined)),
-        left: new Set(),
+        yours: [oidOf(before)].filter((oid) => oid !== undefined),
+        removed: false,
       };
       tracks.set(path, track);
       track.now = after;
       const uncertain = work?.unclear?.includes(path) === true;
       const byAgent = work && (isAgents(work, path) || uncertain);
-      const oid = oidOf(after);
-      if (oid !== undefined) {
-        if (byAgent && work.by === "command") track.left.add(oid);
-        if (!byAgent || uncertain || track.yours.size > 0) track.yours.add(oid);
-      }
+      track.removed = byAgent === true && after === null;
+      // What the agent made of the user's work counts too, as it was when it went away
+      const held =
+        !byAgent || uncertain
+          ? oidOf(after)
+          : track.removed && track.yours.length > 0
+            ? oidOf(before)
+            : undefined;
+      if (held !== undefined) track.yours.push(held);
       if (byAgent) {
         if (track.found === undefined) track.found = before;
         if (work.by === "command") track.byCommand = true;
@@ -159,13 +161,8 @@ export async function planRewind(
       )
         track.unclear ??= NOT_SEEN;
     }
-    if (work?.by === "command")
-      moves.push({
-        gone: changes.filter(({ after }) => after === null),
-        made: changes.filter(({ after }) => after !== null),
-      });
-    else
-      for (const path of work?.by ?? [])
+    if (work && work.by !== "command")
+      for (const path of work.by)
         if (
           !changes.some((change) => change.path === path) &&
           (await store.hides(pair[1], path))
@@ -173,40 +170,16 @@ export async function planRewind(
           unsaved.add(path);
   }
 
-  // What was in a file that stays may live on in one the agent made of it, by a copy or a move, so
-  // that one stays too, and so on
-  const stays = (track: Track | undefined) =>
-    track?.others !== undefined || track?.unclear !== undefined;
-  const keepFor = (path: string, holders: Iterable<Track | undefined>) => {
-    let kept = false;
-    for (const track of holders) {
-      if (!track || track.found === undefined || stays(track)) continue;
-      track.unclear = `it may hold what was in ${path}`;
-      kept = true;
-    }
-    return kept;
-  };
-  for (let spread = true; spread; ) {
-    spread = false;
-    for (const [path, file] of tracks) {
-      if (!stays(file)) continue;
-      const holds = ({ left }: Track) =>
-        [...left].some((o) => file.yours.has(o) && o !== oidOf(file.now));
-      if (keepFor(path, [...tracks.values()].filter(holds))) spread = true;
-    }
-    for (const { gone, made } of moves)
-      for (const { path, before } of gone) {
-        // Moved and changed at once: it could be in any of them
-        if (
-          stays(tracks.get(path)) &&
-          !made.some(({ after }) => sameState(after, before)) &&
-          keepFor(
-            path,
-            made.map((file) => tracks.get(file.path)),
-          )
-        )
-          spread = true;
-      }
+  const stays: StayingFile[] = [];
+  const goes: GoingFile[] = [];
+  for (const [path, { found: agents, ...track }] of tracks)
+    if (agents === undefined || track.others || track.unclear)
+      stays.push({ path, ...track, touched: agents !== undefined });
+    else if (!sameState(agents, track.now))
+      goes.push({ path, ...track, found: agents });
+  for (const [path, from] of await findHolders(store, stays, goes)) {
+    const track = tracks.get(path);
+    if (track) track.unclear = `it may hold what was in ${from}`;
   }
 
   const plan: RewindPlan = { back: [], kept: [] };

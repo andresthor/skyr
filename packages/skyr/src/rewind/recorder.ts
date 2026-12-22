@@ -6,6 +6,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { oidOf } from "./holders.js";
 import type { Stretch } from "./plan.js";
 import { type Snapshot, type SnapshotStore, sameState } from "./snapshots.js";
 
@@ -61,7 +62,8 @@ const wroteOf = (by: Stretch["by"]) => (by === "command" ? [] : by);
 
 /**
  * The files a command left that hold what it did not write itself: moved in from an ignored
- * folder or from outside the repo. A rename within the saved files is not one.
+ * folder or from outside the repo, or taken out of a stash. A rename within the saved files is
+ * not one.
  */
 async function notItsOwn(
   store: SnapshotStore,
@@ -76,15 +78,16 @@ async function notItsOwn(
   );
   if (left.length === 0) return [];
   if (await store.lostHidden(from, to)) return left.map(({ path }) => path);
+  const stashed = await store.stashed();
   const found: string[] = [];
-  for (const { path, before } of left) {
+  for (const { path, before, after } of left) {
     const stats = await lstat(join(store.root, path)).catch(() => undefined);
     // A move keeps both times; an edit in place keeps only the birth time, 0 where unknown
     const older =
       !stats ||
       stats.mtimeMs < from.at ||
       (before === null && stats.birthtimeMs > 0 && stats.birthtimeMs < from.at);
-    if (older) found.push(path);
+    if (older || stashed.has(oidOf(after) ?? "")) found.push(path);
   }
   return found;
 }

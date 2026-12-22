@@ -219,11 +219,11 @@ test("a new project the agent starts with `git init` leaves the rest of the rewi
   const s = await session({ "sub/a": "1" });
   await s.runs(() => {
     git(s.repo, "init", "-q", "sub");
-    put(s.repo, { made: "1" });
+    put(s.repo, { made: "agent" });
   });
   put(s.repo, { "sub/a": "mine" });
   await s.runs(() => rmSync(s.at("sub/.git"), { recursive: true }));
-  await s.edits({ "later.txt": "1" });
+  await s.edits({ "later.txt": "agent" });
   expect(await s.rewind()).toEqual({
     back: ["later.txt", "made"],
     kept: ["sub/a"],
@@ -353,7 +353,7 @@ test("work brought back from an older stash is not the agent's to take back", as
     put(s.repo, { a: text });
     git(s.repo, "stash", "push", "-q");
   }
-  await s.edits({ made: "1" });
+  await s.edits({ made: "agent" });
   await s.runs(() => git(s.repo, "stash", "pop", "-q", "stash@{1}"));
   expect(await s.rewind()).toEqual({ back: ["made"], kept: ["a"] });
   expect(s.read("a")).toBe("older work");
@@ -414,10 +414,11 @@ test("the agent's copy of a file you edited stays when the original was then cha
   });
   await s.runs(() => copyFileSync(s.at("conf.bak"), s.at("again")));
   await s.runs(() => rmSync(s.at("conf")));
+  // `again` held it only for a while, so nothing of it goes with that file
   await s.edits({ other: "2", again: "3" });
   expect(await s.rewind()).toEqual({
-    back: ["other"],
-    kept: ["again", "conf", "conf.bak"],
+    back: ["again", "other"],
+    kept: ["conf", "conf.bak"],
   });
   expect(s.read("conf.bak")).toBe("2 and mine");
 });
@@ -453,4 +454,92 @@ test("the files of a nested repo survive also where `.gitignore` lets every fold
     back: ["libs/y.txt"],
     kept: ["libs/foo/x.txt"],
   });
+});
+
+test("the agent's copy of a file stays when you were the one to change or delete the original", async () => {
+  const s = await session({ conf: "my settings", other: "1" });
+  put(s.repo, { "notes.md": "my notes" });
+  await s.runs(() => {
+    copyFileSync(s.at("conf"), s.at("conf.bak"));
+    copyFileSync(s.at("notes.md"), s.at("docs.md"));
+  });
+  await s.edits({ other: "2" });
+  put(s.repo, { conf: "new settings" });
+  rmSync(s.at("notes.md"));
+  expect(await s.rewind()).toEqual({
+    back: ["other"],
+    kept: ["conf", "conf.bak", "docs.md"],
+  });
+});
+
+test("a copy the agent wrote with its write tool, or that an undo brought back, stays like any other", async () => {
+  const s = await session({ a: "1", b: "my work" });
+  await s.edits({ a: "2" });
+  put(s.repo, { a: "2 and mine" });
+  await s.edits({ "a.new": "2 and mine" });
+  await s.runs(() => rmSync(s.at("a")));
+  await s.runs(() => renameSync(s.at("b"), s.at("b.new")));
+  await s.rewind();
+  expect([s.read("a.new"), s.read("b")]).toEqual(["2 and mine", "my work"]);
+  await s.undo();
+  put(s.repo, { b: "something else" });
+  const { kept } = await s.rewind();
+  expect(kept).toEqual(["a", "a.new", "b", "b.new"]);
+});
+
+const MINE = "function mine() {\n  return helpful(work);\n}\n";
+
+test.each(["edit", "command"] as const)(
+  "what you added to a file stays where the agent moved it, by %s; its other new files go",
+  async (how) => {
+    const s = await session({ utils: "const kept = one;\n" });
+    await s.edits({ utils: "const kept = two;\n" });
+    put(s.repo, { utils: `const kept = two;\n${MINE}` });
+    const split = {
+      helpers: `// Helpers\n${MINE}`,
+      utils: "const kept = two;\nconst three = 3;\n",
+    };
+    if (how === "edit") await s.edits(split);
+    else await s.runs(() => put(s.repo, split));
+    await s.edits({ unrelated: "const nothing = shared;\n}\n" });
+    expect(await s.rewind()).toEqual({
+      back: ["unrelated"],
+      kept: ["helpers", "utils"],
+    });
+  },
+);
+
+test("the agent's new files go when what you added is still in place", async () => {
+  const s = await session({ utils: "const kept = one;\n" });
+  await s.edits({ utils: "const kept = two;\n" });
+  put(s.repo, { utils: `const kept = two;\n${MINE}` });
+  await s.edits({ utils: `const kept = three;\n${MINE}`, helpers: MINE });
+  expect(await s.rewind()).toEqual({ back: ["helpers"], kept: ["utils"] });
+});
+
+test("when your file was rewritten beyond recognition and removed, every new file stays", async () => {
+  const s = await session({ "c.json": '{"name": "one"}', other: "1" });
+  await s.edits({ "c.json": '{"name": "two"}' });
+  put(s.repo, { "c.json": '{"name": "two", "mine": true}' });
+  await s.runs(() => put(s.repo, { "c.yaml": "name: two\nmine: true\n" }));
+  await s.edits({ other: "2" });
+  await s.runs(() => rmSync(s.at("c.json")));
+  expect(await s.rewind()).toEqual({
+    back: ["other"],
+    kept: ["c.json", "c.yaml"],
+  });
+});
+
+test("stashed work the agent applied stays, even once the stash is dropped", async () => {
+  const s = await session({ wip: "1" });
+  git(s.repo, "add", ".");
+  git(s.repo, "commit", "-qm", "base");
+  put(s.repo, { wip: "unfinished", fresh: "also unfinished" });
+  git(s.repo, "stash", "push", "-qu");
+  await s.runs(() => {
+    git(s.repo, "stash", "apply", "-q");
+    put(s.repo, { made: "agent" });
+  });
+  await s.runs(() => git(s.repo, "stash", "drop", "-q"));
+  expect(await s.rewind()).toEqual({ back: ["made"], kept: ["fresh", "wip"] });
 });

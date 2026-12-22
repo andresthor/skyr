@@ -78,7 +78,7 @@ What changes on your screen:
 
 | Piece | What it does | Details |
 | --- | --- | --- |
-| Editor | a working line with a spinner, the run's time and the interrupt key; ↑ reaches earlier sessions' prompts | [docs/editor.md](docs/editor.md) |
+| Editor | a working line with a spinner, the run's time and the interrupt key; `alt+p` parks a draft; ↑ reaches earlier sessions' prompts | [docs/editor.md](docs/editor.md) |
 | Voice | `ctrl+space` or `/voice` dictates into the input editor | [docs/voice.md](docs/voice.md) |
 | Side questions | `/btw <question>` answers in a box in place of the input editor; `f` follows up, `c` copies | [docs/btw.md](docs/btw.md) |
 | Bar | one line above the editor with every live subagent and shell; `/subagents` and `/shells` open it | [docs/subagents.md](docs/subagents.md) |

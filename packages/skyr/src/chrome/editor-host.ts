@@ -31,6 +31,8 @@ export interface EditorHost {
   ): Promise<void>;
   /** Whether Pi still has the host's own factory installed. */
   owns(ui: { getEditorComponent(): unknown }): boolean;
+  /** Whether the installed editor lacks focus, as under a dialog. False when there is none. */
+  covered(): boolean;
   /** A session ended: a mount still waiting for Pi's module installs nothing. */
   stop(): void;
 }
@@ -56,12 +58,15 @@ export function createEditorHost(deps: {
   bar: BarKeys;
   /** The exact frames the chrome last gave Pi's loader, which is how the working line knows its indicator. */
   ownFrames: () => readonly string[];
+  /** Whether a draft is parked, for the mark on the editor's rule. */
+  parked: () => boolean;
   /** Test seam; the terminal's own tier when not given. */
   mode?: Tier;
 }): EditorHost {
   const mode = deps.mode ?? tierOf(process.env);
   let extension: Parameters<EditorHost["extend"]>[0] | undefined;
   let factory: Parameters<ExtensionUIContext["setEditorComponent"]>[0];
+  let built: CustomEditor | undefined;
   // Bumped by every mount and by stop(), so a mount that lost the race to either installs nothing
   let generation = 0;
   return {
@@ -102,6 +107,7 @@ export function createEditorHost(deps: {
           paint,
           working: deps.working,
           ownFrames: deps.ownFrames,
+          parked: deps.parked,
           notify,
         },
       );
@@ -119,11 +125,13 @@ export function createEditorHost(deps: {
         if (!unfilled)
           for (const prompt of current) editor.addToHistory(prompt);
         unfilled = false;
+        built = editor;
         return editor;
       };
       ctx.ui.setEditorComponent(factory);
     },
     owns: (ui) => factory !== undefined && ui.getEditorComponent() === factory,
+    covered: () => built !== undefined && !built.focused,
     stop() {
       generation += 1;
     },

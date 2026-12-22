@@ -36,6 +36,7 @@ const newHost = () =>
     bar: createBar(() => false),
     mode: "color",
     ownFrames: () => ownFrames,
+    parked: () => false,
   });
 type Entry = { type: string; message?: { role: string; content?: unknown } };
 
@@ -252,6 +253,7 @@ test("the bar's keys sit under the extension: the extension's key hook sees ever
     bar,
     mode: "color",
     ownFrames: () => ownFrames,
+    parked: () => false,
   });
   const seen: string[] = [];
   host.extend(
@@ -280,6 +282,7 @@ test("the editor's idle check asks the ctx it was mounted with", async () => {
     bar,
     mode: "color",
     ownFrames: () => ownFrames,
+    parked: () => false,
   });
   const ctx = voiceCtx();
   let idle = false;
@@ -303,6 +306,7 @@ test("a ctx gone stale reads as busy, so Esc goes to Pi's interrupt", async () =
     bar,
     mode: "color",
     ownFrames: () => ownFrames,
+    parked: () => false,
   });
   const ctx = voiceCtx();
   await mount(host, ctx, "startup", [], () => {
@@ -344,6 +348,24 @@ test("skyr's real session mounts the working line over voice over the bar's keys
     "BarKeysEditor",
     "CustomEditor",
   ]);
+});
+
+test("the top rule says a draft is parked, and says nothing once it is back", async () => {
+  let parked = true;
+  const host = createEditorHost({
+    working: fakeWorking(),
+    bar: createBar(() => false),
+    mode: "color",
+    ownFrames: () => ownFrames,
+    parked: () => parked,
+  });
+  const ctx = voiceCtx();
+  await mount(host, ctx);
+  const editor = mountedEditor(ctx.ui);
+  const rule = () => stripTerminalSequences(editor.render(40)[0]!);
+  expect(rule()).toBe(`${"─".repeat(21)} draft parked ${"─".repeat(5)}`);
+  parked = false;
+  expect(rule()).toBe("─".repeat(40));
 });
 
 test("up reaches this session's prompts first, then earlier sessions'", async () => {

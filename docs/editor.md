@@ -16,6 +16,15 @@ working line, and Pi's own loader shows. A `/reload` keeps a draft's text and re
 with the session's prompts (not slash or `!` commands, nor prompts before a compaction), and
 drops undo; a large paste comes back written out in full instead of as its `[paste #…]` marker.
 
+## Parking a draft
+
+`alt+p` puts what you have typed aside and clears the input; the editor's top rule says
+`draft parked`. It comes back after your next message, into an empty input only and not under a dialog. A skill or
+prompt template counts as a message; Pi's and extensions' own slash commands and `!` do not. On an empty input `alt+p` brings it back at once; on new text it swaps
+the two. There is one parked draft, kept through `/new` and `/reload` and lost when Pi quits. A
+large paste comes back written out in full. On Windows and WSL Pi already binds `alt+p`, so there
+is no parking there.
+
 ## History across sessions
 
 ↑ also reaches the prompts sent in this folder's earlier sessions, `pi -p` runs included, after this session's own

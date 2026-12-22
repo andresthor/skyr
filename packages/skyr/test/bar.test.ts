@@ -383,7 +383,7 @@ test("the shortcuts claim keys Pi leaves unbound", async () => {
   const runner = parent.session.extensionRunner;
   const shortcuts = runner.getShortcuts(keybindings().getEffectiveConfig());
 
-  expect([...shortcuts.keys()].sort()).toEqual(["alt+a", "alt+s"]);
+  expect([...shortcuts.keys()].sort()).toEqual(["alt+a", "alt+p", "alt+s"]);
   expect(runner.getShortcutDiagnostics()).toEqual([]);
 });
 

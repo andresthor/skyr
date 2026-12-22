@@ -8,10 +8,13 @@ import { registerAskUser } from "./ask-user/index.js";
 import { registerBtw } from "./btw/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
+import { registerContext } from "./context/index.js";
 import { createFront } from "./front.js";
 import { registerNestedAgents } from "./nested-agents.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
+import { registerRecap } from "./recap.js";
+import { registerSessionNames } from "./session-names.js";
 import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
 import { createStartNotice } from "./start-notice.js";
@@ -46,6 +49,9 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerAskUser(pi, steps);
   registerAdvisor(pi, steps);
   registerBtw(pi);
+  registerContext(pi);
+  registerSessionNames(pi);
+  registerRecap(pi);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

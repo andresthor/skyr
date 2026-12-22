@@ -75,6 +75,7 @@ function registered(): ToolDefinition & { message: MessageRenderer } {
     registerTool: (tool: ToolDefinition) => tools.push(tool),
     registerCommand: () => {},
     registerShortcut: () => {},
+    registerEntryRenderer: () => {},
     registerMessageRenderer: (type: string, renderer: MessageRenderer) =>
       renderers.set(type, renderer),
     registerToolRenderer: () => {},
@@ -521,6 +522,7 @@ test("a block counts a call of several tasks as that many agents", async () => {
     registerCommand: () => {},
     registerShortcut: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
     on: (event: string, handler: (event: unknown) => void) =>

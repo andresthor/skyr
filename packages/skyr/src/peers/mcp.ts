@@ -139,6 +139,7 @@ function resolve(peers: PiPeer[], to: string): PiPeer {
     peers.map((peer) => ({
       name: peer.record.name,
       sessionId: peer.record.sessionId,
+      cwd: peer.record.cwd,
       peer,
     })),
     to,

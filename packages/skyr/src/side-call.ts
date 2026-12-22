@@ -27,8 +27,9 @@ const NO_TIMEOUT_MS = 2_147_483_647;
 /**
  * Sends `messages` to the session's model and records what it cost as a `kind` usage entry.
  *
- * @param thinking `"off"` asks for no reasoning.
- * @param onText Given the whole text so far at each text delta, unsanitised.
+ * @param thinking `"off"` asks for no reasoning, or the least a model that always reasons allows.
+ * @param maxTokens The most the reply may take, reasoning included; the model's own limit without it.
+ * @param onText If given, gets the whole text so far at each text delta, unsanitised.
  * @returns The reply as received, and its text (marked when cut at the output limit).
  * @throws With a readable reason when the call fails, is stopped or gives no text.
  */
@@ -39,8 +40,9 @@ export async function sideCall(
     kind: string;
     messages: Messages;
     thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>;
+    maxTokens?: number;
     signal: AbortSignal;
-    onText: (text: string) => void;
+    onText?: (text: string) => void;
   },
 ): Promise<{ reply: Reply; text: string }> {
   const { model } = ctx;
@@ -50,14 +52,15 @@ export async function sideCall(
     model,
     { messages: o.messages },
     {
-      ...(o.thinking === "off" ? {} : { reasoning: o.thinking }),
+      ...reasoningOf(model, o.thinking),
+      ...(o.maxTokens === undefined ? {} : { maxTokens: o.maxTokens }),
       sessionId: sharesId(model) ? id : `${id}:${o.kind}`,
       signal: o.signal,
       ...requestSettings(pi.getSettings()),
     },
   );
   for await (const event of stream)
-    if (event.type === "text_delta") o.onText(textOf(event.partial));
+    if (event.type === "text_delta") o.onText?.(textOf(event.partial));
   const reply = await stream.result();
   record(pi, o.kind, reply);
 
@@ -99,6 +102,17 @@ function sharesId(model: Model): boolean {
       : undefined;
   // Pi's own default for the flag
   return !(threads ?? model.baseUrl.includes("api.anthropic.com"));
+}
+
+/** Left out, a model that cannot turn reasoning off would reason at its default, often high. */
+function reasoningOf(
+  model: Model,
+  thinking: ReturnType<ExtensionAPI["getThinkingLevel"]>,
+) {
+  if (thinking !== "off") return { reasoning: thinking };
+  return model.thinkingLevelMap?.off === null
+    ? { reasoning: "minimal" as const }
+    : {};
 }
 
 /** The user's request settings, which Pi adds to the chat's own requests only. */

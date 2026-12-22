@@ -425,6 +425,7 @@ function registered(): Captured {
     registerCommand: () => {},
     registerShortcut: () => {},
     registerMessageRenderer: () => {},
+    registerEntryRenderer: () => {},
     registerToolRenderer: () => {},
     registerMarkdownTransformer: () => {},
     on: () => {},

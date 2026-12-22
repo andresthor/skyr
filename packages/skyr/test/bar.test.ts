@@ -845,6 +845,8 @@ function standalone(terminalRows = 40) {
     vi.unstubAllEnvs();
   });
   const bar = createBar(() => false);
+  // A live row left behind keeps the shared clock ticking into the next test
+  onTestFinished(() => bar.stop());
   const host = widgetHost();
   const sources = {
     agents: {

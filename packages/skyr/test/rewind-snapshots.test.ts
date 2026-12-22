@@ -202,7 +202,23 @@ test("the files of a nested repo never show up as new, not even once it stops be
   const a = await store.take();
   expect(a.partial).toBeUndefined();
   execFileSync("mv", [join(repo, "nested/.git"), scratchDir("rewind-git-")]);
-  expect(await diff(store, a, await store.take())).toEqual([]);
+  const [change, ...more] = await changesBetween(store, a, await store.take());
+  expect(change).toMatchObject({ path: "nested/work.txt", before: "unseen" });
+  expect(more).toEqual([]);
+});
+
+test("a repo that stopped being one is saved again, and only that one", async () => {
+  const repo = gitRepo("rewind-repo-");
+  for (const name of ["on[e]", "two"])
+    commitAll(join(repo, name), { "x.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  await store.take();
+  rmSync(join(repo, "on[e]/.git"), { recursive: true });
+  const a = await store.take();
+  put(repo, { "on[e]/x.txt": "2", "two/x.txt": "2" });
+  const b = await store.take();
+  expect(await diff(store, a, b)).toEqual(["~on[e]/x.txt"]);
+  expect(await store.hides(b, "two/x.txt")).toBe(true);
 });
 
 test("looking at a submodule does not write to it", async () => {
@@ -660,4 +676,35 @@ test("a file that a folder replaced, or that became a link, gives only its own d
   const linked = await store.patch(a, b, "linked");
   expect(linked).toContain("-file");
   expect(linked).toContain("+seed.txt");
+});
+
+test("a text file your attributes call binary still has its lines, also in a store from before", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "x.lock": "1\n", ".gitattributes": "*.lock -diff\n" });
+  const agent = scratchDir("rewind-agent-");
+  const before = await opened(agent, repo);
+  const attributes = join(
+    agent,
+    ...["skyr", "rewind", before.id, "info", "attributes"],
+  );
+  writeFileSync(attributes, "* -text\n");
+  const store = await opened(agent, repo, before.id);
+  const a = await store.take();
+  put(repo, { "x.lock": "2\n" });
+  const b = await store.take();
+  expect(hunks(await store.patch(a, b, "x.lock"))).toBe(
+    "@@ -1 +1 @@\n-1\n+2\n",
+  );
+  expect(await store.lines([[a, b]])).toEqual([
+    [{ path: "x.lock", added: 1, removed: 1 }],
+  ]);
+});
+
+test("a file's own text can't end its patch", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { f: "1\rdiff --git a/x b/x\n2\n" });
+  const patch = await store.patch(a, await store.take(), "f");
+  expect(patch).toContain("+2\n");
 });

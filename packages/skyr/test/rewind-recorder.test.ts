@@ -13,7 +13,7 @@ import type { Stretch } from "../src/rewind/plan.js";
 import { createRecorder, type RewindRecord } from "../src/rewind/recorder.js";
 import { restoreFiles } from "../src/rewind/restore.js";
 import { offersOf } from "../src/rewind/taken.js";
-import { diff, gitRepo, opened, put, scratchDir } from "./rewind.js";
+import { commitAll, diff, gitRepo, opened, put, scratchDir } from "./rewind.js";
 
 async function recording(files: Record<string, string> = {}, sub = "") {
   const repo = gitRepo("rewind-repo-");
@@ -346,7 +346,11 @@ async function played(looking: boolean) {
     () => r.bash("run"),
     async () => put(r.repo, { made: "1" }),
     () => r.recorder.end("run", "done"),
-    async () => put(r.repo, { mine: "2" }),
+    () => r.bash("clone"),
+    async () => commitAll(join(r.repo, "app"), { "app.txt": "1" }),
+    async () => rmSync(join(r.repo, "app/.git"), { recursive: true }),
+    () => r.recorder.end("clone", "done"),
+    async () => put(r.repo, { mine: "2", "app/app.txt": "2" }),
     () => r.edit("e", "a"),
     async () => put(r.repo, { a: "2" }),
     () => r.recorder.end("e", "done"),

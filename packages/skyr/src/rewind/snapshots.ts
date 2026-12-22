@@ -6,7 +6,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
-  appendFile,
   chmod,
   copyFile,
   lstat,
@@ -174,6 +173,9 @@ function git(args: readonly string[], call: GitCall) {
   });
 }
 
+/** Outranks the repo's own: files are saved as raw bytes, and git judges itself what is binary. */
+const ATTRIBUTES = "* -text -filter -ident -working-tree-encoding !diff\n";
+
 const textOf = ({ stdout }: { stdout: Buffer }) => stdout.toString().trim();
 
 /** The records of git's `-z` output. */
@@ -314,10 +316,7 @@ async function createStore(base: string, id: string): Promise<void> {
     { cwd: base, env: { GIT_CONFIG_GLOBAL: "/dev/null" } },
   );
   await mkdir(join(building, "info"), { recursive: true });
-  await writeFile(
-    join(building, "info", "attributes"),
-    "* -text -filter -ident -working-tree-encoding\n",
-  );
+  await writeFile(join(building, "info", "attributes"), ATTRIBUTES);
   await rename(building, join(base, id));
 }
 
@@ -407,6 +406,13 @@ export async function openSnapshots(
   if (slowSince && Date.now() - slowSince.mtimeMs < SLOW_RETRY_MS)
     throw new TooBigError(true);
   await sweepUnfinished(store);
+  const attributes = join(store, "info", "attributes");
+  if ((await readOr(attributes, "")) !== ATTRIBUTES) {
+    // In one step, as another session's git may be reading it
+    const next = `${attributes}.${randomUUID()}`;
+    await writeFile(next, ATTRIBUTES);
+    await rename(next, attributes);
+  }
 
   const session = randomUUID();
   const index = join(store, `${session}.index`);
@@ -416,7 +422,17 @@ export async function openSnapshots(
     baseInRoot.startsWith("..") || isAbsolute(baseInRoot)
       ? ""
       : `\n/${baseInRoot.split(sep).join("/")}/\n`;
-  await writeFile(excludes, repo.excludes + ownRule);
+  const knownNested = new Set<string>();
+  const writeRules = () =>
+    writeFile(
+      excludes,
+      repo.excludes +
+        ownRule +
+        [...knownNested]
+          .map((path) => `/${path.replace(/[\\*?[\]]/g, "\\$&")}/\n`)
+          .join(""),
+    );
+  await writeRules();
   await seedIndex(store, index);
 
   const closing = new AbortController();
@@ -461,13 +477,21 @@ export async function openSnapshots(
       { signal: limit, input: joined(paths) },
     );
   };
-  const knownNested = new Set<string>();
 
   /**
    * Brings the index up to date with the files. `hidden` are paths on disk that git could not
    * save, folders with a slash; `complete` is false when it could not name them all.
    */
   async function addAll(limit: AbortSignal) {
+    // A command may make a repo in a folder and undo that before it ends; the files are then saved
+    let ended = false;
+    for (const path of knownNested) {
+      const dotGit = await lstat(join(root, path, ".git")).catch(errnoOf);
+      if (dotGit !== "ENOENT" && dotGit !== "ENOTDIR") continue;
+      knownNested.delete(path);
+      ended = true;
+    }
+    if (ended) await writeRules();
     // Git goes on saving a file it knows after a `.gitignore` names it; a secret must not be
     const ignored = await run(LIST_KNOWN_IGNORED, { signal: limit });
     const tracked = new Set(repo?.trackedIgnored);
@@ -489,13 +513,9 @@ export async function openSnapshots(
       if (entry.startsWith("160000 "))
         nested.push(entry.slice(entry.indexOf("\t") + 1));
     // Git would run a nested repo's own commands to look inside, so it is told not to
-    const found = nested.filter((path) => !knownNested.has(path));
-    if (found.length > 0)
-      await appendFile(
-        excludes,
-        found.map((p) => `/${p.replace(/[\\*?[\]]/g, "\\$&")}/\n`).join(""),
-      );
-    for (const path of found) knownNested.add(path);
+    const known = knownNested.size;
+    for (const path of nested) knownNested.add(path);
+    if (knownNested.size > known) await writeRules();
     // What git knew of these would stay as it was, blind to any later change
     await forget([...hidden, ...nested], limit);
     // A `.gitignore` that lets folders back in outranks the line above, so git may not list them
@@ -590,7 +610,7 @@ export async function openSnapshots(
       );
       if (stdout.length > TEXT_LIMIT) throw new Error("it is over 4 MB");
       // A folder that had the file's name, or has it now, matches too; its files come after
-      const sections = stdout.toString().split(/^(?=diff --git )/m);
+      const sections = stdout.toString().split(/(?<=^|\n)(?=diff --git )/);
       const header = (section: string) => section.split("\n", 1)[0];
       return sections
         .filter((s) => header(s) === header(sections[0] ?? ""))

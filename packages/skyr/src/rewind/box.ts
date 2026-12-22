@@ -321,7 +321,11 @@ class RewindBox implements PanelContent {
   private promptRows(width: number, rows: number): string[] {
     this.rows = rows;
     const { notice } = this.source;
-    const head = notice ? [...this.wrapped(notice, "warning", width), ""] : [];
+    // Room for the blank line and the cursor's row, so neither pushes the notice's start out
+    const most = Math.max(1, rows - 2);
+    const head = notice
+      ? [...this.wrapped(notice, "warning", width, most), ""]
+      : [];
     const at = head.length + this.cursor;
     // On the first row the notice above it is in view too
     const highest = this.cursor === 0 ? 0 : at;
@@ -340,10 +344,22 @@ class RewindBox implements PanelContent {
     return [...head, ...list];
   }
 
-  private wrapped(text: string, token: Token, width: number): string[] {
-    return wrapTextWithAnsi(text, Math.max(1, width - 1)).map((line) =>
-      this.ink(` ${line}`, token),
-    );
+  /** `text` on at most `most` lines; a cut one ends in an ellipsis. */
+  private wrapped(
+    text: string,
+    token: Token,
+    width: number,
+    most = Number.POSITIVE_INFINITY,
+  ): string[] {
+    const room = Math.max(1, width - 1);
+    const lines = wrapTextWithAnsi(text, room);
+    if (lines.length > most)
+      lines.splice(
+        most - 1,
+        lines.length,
+        this.cut(`${lines[most - 1]}${this.glyphs.ellipsis}`, room),
+      );
+    return lines.map((line) => this.ink(` ${line}`, token));
   }
 
   private sizeOf(index: number): string {

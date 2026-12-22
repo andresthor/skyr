@@ -387,3 +387,44 @@ test("while the files can't be saved, the list says that rewinds can't be undone
   });
   expect(s.read("a.txt")).toBe("1");
 });
+
+/** The list's text, unwrapped. */
+const list = async (s: Awaited<ReturnType<typeof started>>) => {
+  let text = "";
+  await s.rewind((box) => {
+    text = box.text(100).replace(/\s+/g, " ");
+    box.press("\x1b");
+  });
+  return text;
+};
+
+test("once the saved copies are gone, the list says nothing of earlier rewinds", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    box.press("2", ENTER);
+  });
+  rmSync(join(s.agentDir, "skyr", "rewind"), { recursive: true });
+  const text = await list(s);
+  expect(text).toContain("make a");
+  expect(text).not.toContain("Earlier rewinds");
+});
+
+test("a rewind that took no file is not one that can't be undone", async () => {
+  const s = await started(script([write("a.txt", "1")]));
+  await s.session.prompt("make a");
+  await s.rewind(async (box) => {
+    box.press(ENTER);
+    await box.shows("goes back");
+    // Saved over after the box looked, so the rewind leaves it
+    s.put("a.txt", "mine");
+    box.press("2", ENTER);
+  });
+  expect(s.read("a.txt")).toBe("mine");
+  writeFileSync(join(s.cwd, ".git", "HEAD"), "");
+  const text = await list(s);
+  expect(text).toContain("make a");
+  expect(text).not.toContain("Earlier rewinds");
+});

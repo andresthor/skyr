@@ -19,7 +19,7 @@ import { noteOf, type Outcome, summaryOf } from "./words.js";
 
 const NOTE_TYPE = "skyr-rewind-note";
 
-/** Why the box has no undo rows although the session has rewinds of files. */
+/** Why the box has no undo rows although a rewind of this session took files. */
 async function noUndo(
   agentDir: string,
   ctx: ExtensionContext,
@@ -30,11 +30,10 @@ async function noUndo(
     .map(recordOf)
     .filter((record) => record?.type === "undo")
     .at(-1);
-  if (!last) return undefined;
-  const kept = (await isKept(agentDir, last.store))
-    ? " What they took is still saved."
-    : "";
-  return `Earlier rewinds can't be undone right now: ${why}.${kept}`;
+  if (!last || !(await isKept(agentDir, last.store))) return undefined;
+  const rewinds = rewindsIn(recordsOf(ctx.sessionManager, last.store));
+  if (rewinds.every(({ files }) => files.length === 0)) return undefined;
+  return `Earlier rewinds can't be undone right now: ${why}. What they took is still saved.`;
 }
 
 export function registerRewind(

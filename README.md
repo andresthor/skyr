@@ -32,6 +32,7 @@ the TypeScript source directly, so there is nothing to build.
 - **Web tools** — `web_fetch` returns one URL as markdown and refuses private and local addresses; `web_search` tries Tavily, then Exa, then Parallel, each taking over when the one before fails, with no key needed.
 - **Subagents from markdown** — an agent is a markdown file; up to eight tasks run in parallel or in the background, and a writer without a directory gets its own fresh git worktree.
 - **Nothing is lost to a timeout** — a `bash` call still running at 120 s becomes a background job, `bash_stop` and `/shells` manage it, and the model is told when it ends.
+- **Fewer rereads** — a failed `edit` comes back with the closest lines. [More](docs/tools.md#pis-file-tools).
 - **Peer messaging** — your interactive sessions message each other with `list_peers` and `send_peer`; messages are held for you by default, and `/peers` delivers or drops them.
 - **`ask_user`** — questions with options in place of the input editor, up to four at once, with a Review tab and a receipt that survives a resume.
 - **`/btw`** — ask a side question, also while the agent works; the answer opens in a box and never enters the conversation.

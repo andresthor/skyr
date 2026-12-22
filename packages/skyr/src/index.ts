@@ -14,6 +14,7 @@ import { registerShells } from "./shells/index.js";
 import { identify } from "./shells/job.js";
 import { registerSubagent } from "./subagent/index.js";
 import { registerBuiltinRows } from "./tools/builtin-rows.js";
+import { registerEditHint } from "./tools/edit-hint.js";
 import { registerWebFetch } from "./tools/web-fetch.js";
 import { registerWebSearch } from "./tools/web-search.js";
 import { registerTranscript } from "./transcript.js";
@@ -31,6 +32,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   const { steps } = transcript;
   registerWebFetch(pi, steps);
   registerWebSearch(pi, steps);
+  registerEditHint(pi);
   registerVoice(pi, chrome.editor);
   registerSubagent(pi, chrome.bar, steps);
   registerAskUser(pi, steps);

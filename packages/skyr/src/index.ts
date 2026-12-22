@@ -8,6 +8,7 @@ import { registerAskUser } from "./ask-user/index.js";
 import { registerBtw } from "./btw/index.js";
 import { registerChrome } from "./chrome/index.js";
 import { reportSkyrFile } from "./config.js";
+import { registerContext } from "./context/index.js";
 import { registerPeers } from "./peers/index.js";
 import { loadPi } from "./pi.js";
 import { registerShells } from "./shells/index.js";
@@ -36,6 +37,7 @@ export async function registerSkyr(pi: ExtensionAPI): Promise<void> {
   registerAskUser(pi, steps);
   registerAdvisor(pi, steps);
   registerBtw(pi);
+  registerContext(pi);
   const piModule = await loadPi();
   await Promise.all([
     transcript.ready,

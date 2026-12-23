@@ -744,3 +744,13 @@ test("a diff over 4 MiB is refused", async () => {
   const b = await store.take();
   await expect(store.patch(a, b, "big.log")).rejects.toThrow("it is over 4 MB");
 });
+
+test("a peek at a repo without any file works before the first snapshot", async () => {
+  const repo = scratchDir("rewind-repo-");
+  git(repo, "init", "-q");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.peek();
+  put(repo, { "x.txt": "1" });
+  expect(await diff(store, a, await store.peek())).toEqual(["+x.txt"]);
+  expect(await diff(store, a, await store.take())).toEqual(["+x.txt"]);
+});

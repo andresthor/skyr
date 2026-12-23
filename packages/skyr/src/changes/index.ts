@@ -12,7 +12,11 @@ import { formatClock } from "../ui/format.js";
 import { type Changes, openChangesBox } from "./box.js";
 import { numbered } from "./patch.js";
 
-const NO_POINT = "nothing to compare with yet; it starts at your next message";
+/** Why there is nothing to compare with; `off` is why no files are saved, or no more of them. */
+const whyNone = (off: string | undefined) =>
+  off === undefined
+    ? "nothing to compare with yet; it starts at your next message"
+    : `no files are saved: ${off}`;
 
 /** `22:10`, with the date in front when that was not today. */
 function momentOf(ms: number): string {
@@ -32,7 +36,7 @@ async function changesOf(
   const { current } = saving;
   if (!current)
     throw new Error(
-      `no files are saved: ${saving.off ?? "still looking at the files for the first time"}`,
+      whyNone(saving.off ?? "still looking at the files for the first time"),
     );
   const { store, recorder } = current;
   const { now, stretches } = await recorder.look();
@@ -40,7 +44,7 @@ async function changesOf(
   const records = recordsOf(session, store.id);
   const first = records.findIndex(({ type }) => type === "point");
   const point = records[first];
-  if (point?.type !== "point") throw new Error(NO_POINT);
+  if (point?.type !== "point") throw new Error(whyNone(saving.off));
   const start = point.snapshot;
   const work = records
     .slice(first)
@@ -79,14 +83,11 @@ export function registerChanges(
         ctx.ui.notify(`changes: ${why}`, "warning");
       if (!canDraw(ctx)) return refuse("needs the terminal UI");
       const { current, off } = saving;
-      if (!current && off !== undefined)
-        return refuse(`no files are saved: ${off}`);
       const session = ctx.sessionManager;
-      if (
-        current &&
-        !session.getEntries().some((e) => recordOf(e)?.type === "point")
-      )
-        return refuse(NO_POINT);
+      const isNone = current
+        ? !session.getEntries().some((e) => recordOf(e)?.type === "point")
+        : off !== undefined;
+      if (isNone) return refuse(whyNone(off));
       await openChangesBox(ctx.ui, pi.getThinkingLevel(), {
         load: () => changesOf(saving, session),
         renderDiff: piModule.renderDiff,

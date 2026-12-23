@@ -1,5 +1,5 @@
 // `/changes` end to end: a real Pi session, real files, the box's own keys.
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { initTheme } from "@earendil-works/pi-coding-agent";
 import { beforeAll, expect, test, vi } from "vitest";
@@ -109,6 +109,15 @@ test("with nothing to compare it says why, without a box", async () => {
   expect(await why(await started(script(), [], false))).toBe(
     "changes: no files are saved: this is not a git repo",
   );
+});
+
+test("when the first save fails, it says why, and promises nothing", async () => {
+  const s = await started(script());
+  await s.session.prompt("/rewind");
+  writeFileSync(join(s.cwd, ".git", "HEAD"), "");
+  await s.session.prompt("first");
+  await s.session.prompt("/changes");
+  expect(s.notices.at(-1)).toMatch(/^changes: no files are saved: git /);
 });
 
 test("a look in the middle of a command hides none of its files later", async () => {

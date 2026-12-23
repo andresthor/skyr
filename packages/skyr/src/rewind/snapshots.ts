@@ -622,7 +622,10 @@ export async function openSnapshots(
       nested: new Set(own.nested),
     };
     try {
-      await copyIndex(own.index, view.index);
+      await copyIndex(own.index, view.index).catch((error: unknown) => {
+        // Git writes none while there is nothing to save
+        if (errnoOf(error) !== "ENOENT") throw error;
+      });
       await copyFile(own.excludes, view.excludes);
       return await take(view);
     } finally {

@@ -6,6 +6,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+  appendFile,
   chmod,
   copyFile,
   lstat,
@@ -93,6 +94,12 @@ export interface SnapshotStore {
    * time, in order. Throws when it takes over 5 s or git fails.
    */
   take(): Promise<Snapshot>;
+  /**
+   * A snapshot like `take`'s that later ones know nothing of. What `take` sees for a moment can
+   * last: it stops saving a tracked file that is ignored and gone just then, and a folder that is
+   * a repo just then.
+   */
+  peek(): Promise<Snapshot>;
   /** What differs between the two snapshots of each pair, in the order given. */
   changes(pairs: readonly [Snapshot, Snapshot][]): Promise<FileChange[][]>;
   /**
@@ -104,8 +111,8 @@ export interface SnapshotStore {
   lines(pairs: readonly [Snapshot, Snapshot][]): Promise<FileLines[][]>;
   /**
    * Git's unified diff of the file at `path`, taken literally, with 3 lines of context; "" when it
-   * is the same in both. A file that became a link, or back, gives two diffs. Throws when it takes over 5 s or
-   * is over 4 MiB.
+   * is the same in both. A file that became a link, or back, gives two diffs. Throws when it
+   * takes over 5 s or is over 4 MiB.
    */
   patch(from: Snapshot, to: Snapshot, path: string): Promise<string>;
   /** Which of `oids` the store does not hold. */
@@ -128,6 +135,8 @@ interface GitCall {
   env?: Record<string, string>;
   input?: string | Buffer;
   signal?: AbortSignal;
+  /** The most it may print, in bytes; it is stopped there and fails. */
+  most?: number;
   /** Exit codes other than 0 that are an answer, not a failure. */
   accept?: readonly number[];
 }
@@ -146,7 +155,7 @@ function git(args: readonly string[], call: GitCall) {
         // A repo's config can name a command as the remote to fetch missing objects from
         env: { ...env, LC_ALL: "C", GIT_ALLOW_PROTOCOL: "none", ...call.env },
         encoding: "buffer",
-        maxBuffer: Number.POSITIVE_INFINITY,
+        maxBuffer: call.most ?? Number.POSITIVE_INFINITY,
         ...(call.signal ? { signal: call.signal } : {}),
       },
       (error, stdout, stderrBytes) => {
@@ -278,6 +287,8 @@ async function readRepo(cwd: string, signal: AbortSignal) {
   const excludes = [
     isAbsolute(global) ? await readOr(global, "") : "",
     await readOr(exclude, ""),
+    // Rules are added below, and the file may not end its last line
+    "",
   ].join("\n");
   return {
     root: await realpath(top),
@@ -351,16 +362,28 @@ async function seedIndex(store: string, index: string): Promise<void> {
   }
   if (!latest) return;
   try {
-    await copyFile(latest.path, index);
+    await copyIndex(latest.path, index);
   } catch (error: unknown) {
     // Another session that just ended renamed it; all files are hashed again then
-    if (errnoOf(error) === "ENOENT") return;
-    throw error;
+    if (errnoOf(error) !== "ENOENT") throw error;
   }
+}
+
+async function copyIndex(from: string, to: string): Promise<void> {
+  const { mtimeMs } = await stat(from);
+  await copyFile(from, to);
   // Git compares a file by content when it is no older than the index; a fresh mtime on the copy
   // would hide an edit made in the same instant as the original was written
-  const seconds = Math.floor(latest.mtimeMs / 1000);
-  await utimes(index, seconds, seconds);
+  const seconds = Math.floor(mtimeMs / 1000);
+  await utimes(to, seconds, seconds);
+}
+
+/** What git goes by when it looks at the files. */
+interface View {
+  index: string;
+  excludes: string;
+  /** The nested repos that `excludes` names. */
+  nested: Set<string>;
 }
 
 /** Whether the store `id` still exists, and with it what it saved. */
@@ -415,30 +438,24 @@ export async function openSnapshots(
   }
 
   const session = randomUUID();
-  const index = join(store, `${session}.index`);
-  const excludes = join(store, `${session}.exclude`);
+  const own: View = {
+    index: join(store, `${session}.index`),
+    excludes: join(store, `${session}.exclude`),
+    nested: new Set(),
+  };
   const baseInRoot = relative(root, await realpath(base));
   const ownRule =
     baseInRoot.startsWith("..") || isAbsolute(baseInRoot)
       ? ""
       : `\n/${baseInRoot.split(sep).join("/")}/\n`;
-  const knownNested = new Set<string>();
-  const writeRules = () =>
-    writeFile(
-      excludes,
-      repo.excludes +
-        ownRule +
-        [...knownNested]
-          .map((path) => `/${path.replace(/[\\*?[\]]/g, "\\$&")}/\n`)
-          .join(""),
-    );
-  await writeRules();
-  await seedIndex(store, index);
+  await writeFile(own.excludes, repo.excludes + ownRule);
+  await seedIndex(store, own.index);
 
   const closing = new AbortController();
   const run = (
     args: readonly string[],
     call: Omit<GitCall, "cwd" | "env"> = {},
+    { index, excludes }: View = own,
   ) =>
     git(
       [
@@ -467,7 +484,11 @@ export async function openSnapshots(
       },
     );
 
-  const forget = async (paths: readonly string[], limit: AbortSignal) => {
+  const forget = async (
+    paths: readonly string[],
+    limit: AbortSignal,
+    view: View,
+  ) => {
     if (paths.length === 0) return;
     await run(
       [
@@ -475,6 +496,7 @@ export async function openSnapshots(
         ...["--pathspec-from-file=-", "--pathspec-file-nul"],
       ],
       { signal: limit, input: joined(paths) },
+      view,
     );
   };
 
@@ -482,25 +504,21 @@ export async function openSnapshots(
    * Brings the index up to date with the files. `hidden` are paths on disk that git could not
    * save, folders with a slash; `complete` is false when it could not name them all.
    */
-  async function addAll(limit: AbortSignal) {
-    // A command may make a repo in a folder and undo that before it ends; the files are then saved
-    let ended = false;
-    for (const path of knownNested) {
-      const dotGit = await lstat(join(root, path, ".git")).catch(errnoOf);
-      if (dotGit !== "ENOENT" && dotGit !== "ENOTDIR") continue;
-      knownNested.delete(path);
-      ended = true;
-    }
-    if (ended) await writeRules();
+  async function addAll(limit: AbortSignal, view: View = own) {
     // Git goes on saving a file it knows after a `.gitignore` names it; a secret must not be
-    const ignored = await run(LIST_KNOWN_IGNORED, { signal: limit });
+    const ignored = await run(LIST_KNOWN_IGNORED, { signal: limit }, view);
     const tracked = new Set(repo?.trackedIgnored);
     await forget(
       records(ignored.stdout).filter((path) => !tracked.has(path)),
       limit,
+      view,
     );
     const add = () =>
-      run(["add", "--all", "--ignore-errors"], { signal: limit, accept: [1] });
+      run(
+        ["add", "--all", "--ignore-errors"],
+        { signal: limit, accept: [1] },
+        view,
+      );
     // A file that goes away while git looks at it can fail the whole command
     const { stderr } = await add().catch((error: unknown) => {
       if (limit.aborted || signal.aborted || closing.signal.aborted)
@@ -508,16 +526,24 @@ export async function openSnapshots(
       return add();
     });
     const { complete, hidden, nested } = readComplaints(stderr);
-    const entries = await run(["ls-files", "--stage", "-z"], { signal: limit });
+    const entries = await run(
+      ["ls-files", "--stage", "-z"],
+      { signal: limit },
+      view,
+    );
     for (const entry of records(entries.stdout))
       if (entry.startsWith("160000 "))
         nested.push(entry.slice(entry.indexOf("\t") + 1));
     // Git would run a nested repo's own commands to look inside, so it is told not to
-    const known = knownNested.size;
-    for (const path of nested) knownNested.add(path);
-    if (knownNested.size > known) await writeRules();
+    const found = nested.filter((path) => !view.nested.has(path));
+    if (found.length > 0)
+      await appendFile(
+        view.excludes,
+        found.map((p) => `/${p.replace(/[\\*?[\]]/g, "\\$&")}/\n`).join(""),
+      );
+    for (const path of found) view.nested.add(path);
     // What git knew of these would stay as it was, blind to any later change
-    await forget([...hidden, ...nested], limit);
+    await forget([...hidden, ...nested], limit, view);
     // A `.gitignore` that lets folders back in outranks the line above, so git may not list them
     return {
       complete,
@@ -527,8 +553,8 @@ export async function openSnapshots(
 
   const giveUp = async () => {
     closing.abort();
-    await rm(index, { force: true });
-    await rm(excludes, { force: true });
+    await rm(own.index, { force: true });
+    await rm(own.excludes, { force: true });
   };
   const first = AbortSignal.timeout(FIRST_LIMIT_MS);
   try {
@@ -546,14 +572,14 @@ export async function openSnapshots(
   }
 
   let hidden: { paths: Buffer; oid: string } | undefined;
-  async function take(): Promise<Snapshot> {
+  async function take(view: View): Promise<Snapshot> {
     const at = Date.now();
     const limit = AbortSignal.timeout(TAKE_LIMIT_MS);
     try {
-      const { complete, hidden: unread } = await addAll(limit);
+      const { complete, hidden: unread } = await addAll(limit, view);
       const [tree, ignored, commit, stashes] = await Promise.all([
-        run(["write-tree"], { signal: limit }),
-        run(LIST_IGNORED, { signal: limit }),
+        run(["write-tree"], { signal: limit }, view),
+        run(LIST_IGNORED, { signal: limit }, view),
         git(["rev-parse", "--revs-only", "HEAD"], { cwd: root, signal: limit }),
         git(LIST_STASHES, { cwd: root, signal: limit }),
       ]);
@@ -588,6 +614,23 @@ export async function openSnapshots(
     }
   }
 
+  async function peek(): Promise<Snapshot> {
+    // Not named as an index, so that no session starts from it
+    const view: View = {
+      index: join(store, `${session}.look`),
+      excludes: join(store, `${session}.look.exclude`),
+      nested: new Set(own.nested),
+    };
+    try {
+      await copyIndex(own.index, view.index);
+      await copyFile(own.excludes, view.excludes);
+      return await take(view);
+    } finally {
+      await rm(view.index, { force: true });
+      await rm(view.excludes, { force: true });
+    }
+  }
+
   const compare = async (
     format: "--raw" | "--numstat",
     pairs: readonly [Snapshot, Snapshot][],
@@ -606,9 +649,8 @@ export async function openSnapshots(
           ...["diff-tree", "-p", "-r", "-U3", "--no-renames", "--no-color"],
           ...["--no-ext-diff", "--no-textconv", from.tree, to.tree, "--", path],
         ],
-        { signal: limit },
+        { signal: limit, most: TEXT_LIMIT },
       );
-      if (stdout.length > TEXT_LIMIT) throw new Error("it is over 4 MB");
       // A folder that had the file's name, or has it now, matches too; its files come after
       const sections = stdout.toString().split(/(?<=^|\n)(?=diff --git )/);
       const header = (section: string) => section.split("\n", 1)[0];
@@ -616,6 +658,8 @@ export async function openSnapshots(
         .filter((s) => header(s) === header(sections[0] ?? ""))
         .join("");
     } catch (error: unknown) {
+      if (errnoOf(error) === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+        throw new Error("it is over 4 MB", { cause: error });
       if (!limit.aborted) throw error;
       throw new Error(`comparing ${path} took over ${TAKE_LIMIT_MS / 1000} s`, {
         cause: error,
@@ -722,14 +766,16 @@ export async function openSnapshots(
   }
 
   let last: Promise<unknown> = Promise.resolve();
+  const inTurn = (look: () => Promise<Snapshot>): Promise<Snapshot> => {
+    const mine = last.then(look, look);
+    last = mine;
+    return mine;
+  };
   return {
     id: storeId,
     root,
-    take() {
-      const mine = last.then(take, take);
-      last = mine;
-      return mine;
-    },
+    take: () => inTurn(() => take(own)),
+    peek: () => inTurn(peek),
     async changes(pairs) {
       const found = byPair(await compare("--raw", pairs), pairs, readChange);
       const sight = async (at: Snapshot, path: string, state: Sight) =>
@@ -791,8 +837,8 @@ export async function openSnapshots(
     async close() {
       closing.abort();
       await last.catch(() => undefined);
-      await rm(excludes, { force: true });
-      await rename(index, join(store, "seed.index")).catch(() => undefined);
+      await rm(own.excludes, { force: true });
+      await rename(own.index, join(store, "seed.index")).catch(() => undefined);
     },
   };
 }

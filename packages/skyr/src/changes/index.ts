@@ -12,7 +12,7 @@ import { formatClock } from "../ui/format.js";
 import { type Changes, openChangesBox } from "./box.js";
 import { numbered } from "./patch.js";
 
-const NO_POINT = "nothing to compare with yet; send a message first";
+const NO_POINT = "nothing to compare with yet; it starts at your next message";
 
 /** `22:10`, with the date in front when that was not today. */
 function momentOf(ms: number): string {

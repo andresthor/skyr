@@ -446,10 +446,8 @@ test("work handed over after a look is not yet among the records when the look a
 
 test("a look that can't take a snapshot fails alone: recording goes on", async () => {
   const r = await recording({ a: "1" });
-  const { take } = r.store;
-  r.store.take = () => Promise.reject(new Error("too slow"));
+  r.store.peek = () => Promise.reject(new Error("too slow"));
   await expect(r.recorder.look()).rejects.toThrow("too slow");
-  r.store.take = take;
   await r.edit("a", "a");
   put(r.repo, { a: "2" });
   await r.recorder.end("a", "done");

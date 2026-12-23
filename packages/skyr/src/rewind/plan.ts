@@ -1,6 +1,7 @@
 /**
- * Decides which files a rewind may take back. A file goes back only if every change to it since
- * the agent first touched it was the agent's; whatever is unclear is kept and named.
+ * Decides which files a rewind may take back, and says who changed each file. A file goes back
+ * only if every change to it since the agent first touched it was the agent's; whatever is
+ * unclear is kept and named.
  */
 import { findHolders, oidOf } from "./holders.js";
 import type { FileReturn, KeptFile } from "./restore.js";
@@ -136,9 +137,17 @@ async function spansOf(
   }));
 }
 
-/** The agent's, or perhaps: a stretch that can't vouch for a path still counts it as its work. */
-const byAgentIn = (work: Stretch, path: string): boolean =>
-  isAgents(work, path) || work.unclear?.includes(path) === true;
+type Who = "agent" | "git" | "others";
+
+/** For a list: unlike a rewind, it need not doubt where the agent's command got a file from. */
+function whoIn(work: Stretch | undefined, path: string): Who {
+  if (!work) return "others";
+  if (work.by === "command")
+    return work.from.head === work.to.head ? "agent" : "git";
+  return work.by.includes(path) || work.unclear?.includes(path)
+    ? "agent"
+    : "others";
+}
 
 /** Every path that differs between `start` and `now`, and who changed it since; sorted by path. */
 export async function changedSince(
@@ -147,37 +156,31 @@ export async function changedSince(
   stretches: readonly Stretch[],
   now: Snapshot,
 ): Promise<ChangedPath[]> {
-  type Who = "agent" | "git" | "others";
   /** Every state a path has been in, and who had changed it by then. */
   const seen = new Map<string, { state: Sight; by: readonly Who[] }[]>();
   for (const { work, changes } of await spansOf(store, start, stretches, now))
     for (const { path, before, after } of changes) {
       const states = seen.get(path) ?? [{ state: before, by: [] }];
       seen.set(path, states);
-      const who: Who =
-        work && byAgentIn(work, path)
-          ? "agent"
-          : work && work.from.head !== work.to.head
-            ? "git"
-            : "others";
       // Back as it was, by a rewind or by hand: nothing done to it since then is left
       const earlier = states.find(
         ({ state }) => state !== "unseen" && sameState(state, after),
       );
       states.push({
         state: after,
-        by: earlier?.by ?? [...new Set([...(states.at(-1)?.by ?? []), who])],
+        by: earlier?.by ?? [
+          ...new Set([...(states.at(-1)?.by ?? []), whoIn(work, path)]),
+        ],
       });
     }
-  return [...seen]
-    .flatMap(([path, states]): ChangedPath[] => {
-      const [first, last] = [states[0], states.at(-1)];
-      if (!first || !last || sameState(first.state, last.state)) return [];
-      const who = new Set(last.by);
+  // Not from the states on the way: a path may have been ignored at the time of the first or last
+  const [found = []] = await store.changes([[start, now]]);
+  return found
+    .map(({ path, before, after }): ChangedPath => {
+      const who = new Set(seen.get(path)?.at(-1)?.by);
       const others = who.size > 1 ? "both" : "others";
       const agents = who.has("agent") ? "agent" : "git";
-      const by = who.has("others") ? others : agents;
-      return [{ path, before: first.state, after: last.state, by }];
+      return { path, before, after, by: who.has("others") ? others : agents };
     })
     .sort((a, b) => (a.path < b.path ? -1 : 1));
 }
@@ -213,7 +216,7 @@ export async function planRewind(
       tracks.set(path, track);
       track.now = after;
       const uncertain = work?.unclear?.includes(path) === true;
-      const byAgent = work && byAgentIn(work, path);
+      const byAgent = work && (isAgents(work, path) || uncertain);
       track.removed = byAgent === true && after === null;
       // What the agent made of the user's work counts too, as it was when it went away
       const held =

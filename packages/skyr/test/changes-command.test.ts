@@ -104,7 +104,7 @@ test("with nothing to compare it says why, without a box", async () => {
     return s.notices.at(-1);
   };
   expect(await why(await started(script()))).toBe(
-    "changes: nothing to compare with yet; send a message first",
+    "changes: nothing to compare with yet; it starts at your next message",
   );
   expect(await why(await started(script(), [], false))).toBe(
     "changes: no files are saved: this is not a git repo",

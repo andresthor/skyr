@@ -609,3 +609,51 @@ test("a file back in an earlier state is listed under who had changed it by then
     "b agent",
   ]);
 });
+
+test("a file that was ignored only in between is listed as it was at the start and is now", async () => {
+  const s = await session({ gone: "1" });
+  const start = await s.point();
+  await s.runs(() => put(s.repo, { ".gitignore": "made\nbrief\n" }));
+  await s.runs(() => put(s.repo, { made: "1", brief: "1" }));
+  await s.runs(() => rmSync(join(s.repo, ".gitignore")));
+  await s.runs(() => rmSync(join(s.repo, "brief")));
+  await s.runs(() => rmSync(join(s.repo, "gone")));
+  await s.runs(() => put(s.repo, { ".gitignore": "gone\n" }));
+  await s.runs(() => put(s.repo, { gone: "2" }));
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found).toEqual([
+    expect.objectContaining({ path: ".gitignore", before: null, by: "agent" }),
+    expect.objectContaining({ path: "gone", after: "unseen" }),
+    expect.objectContaining({ path: "made", before: null, by: "agent" }),
+  ]);
+});
+
+test("a pull is git's also when its command removed an ignored folder, and your commit during an edit is yours", async () => {
+  const s = await session({ ".gitignore": "junk/\n", "junk/x": "1" });
+  const start = await s.point();
+  await s.runs(() => {
+    put(s.repo, { pulled: "1" });
+    git(s.repo, "add", ".");
+    git(s.repo, "commit", "-qm", "pulled");
+    rmSync(join(s.repo, "junk"), { recursive: true });
+  });
+  await s.edits({ a: "1" }, { meanwhile: { mine: "1" } });
+  const edited = s.stretches.at(-1);
+  if (edited) edited.to.head = "moved";
+  const found = await changedSince(
+    s.store,
+    start.snapshot,
+    s.stretches,
+    await s.store.take(),
+  );
+  expect(found.map(({ path, by }) => `${path} ${by}`)).toEqual([
+    "a agent",
+    "mine others",
+    "pulled git",
+  ]);
+});

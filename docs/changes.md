@@ -22,13 +22,15 @@ changes nothing and calls no model.
 - Ignored files, files outside the repo and commits.
 - **A file that was ignored, unreadable or in a nested repo** at the start or now is listed when it
   shows up on the other side, without a diff.
+- **A folder that was a git repo of its own** when skyr saved the files is left out for the rest of
+  the session, also once it no longer is one.
 - A renamed file is listed twice: the old name as deleted, the new one as new.
 - Binary files have no diff, nor does a file whose diff is over 4 MB. One over 5,000 lines or 300,000
   characters is cut, and so is a line over 1,000 characters; the changed words are marked only in
   smaller diffs.
 - It compares with the copies `/rewind` keeps, so it needs a git repo and the terminal UI. In a
-  session resumed after more than 14 days it starts at your first message since; the first line
-  of the box says since when.
+  session resumed after more than 14 days it starts at your first message since, and in a big repo at
+  the first one sent after skyr had looked at all files. The first line of the box says since when.
 
 ## Keys
 

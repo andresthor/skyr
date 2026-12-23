@@ -281,7 +281,7 @@ export function createRecorder(
     flush: () => inTurn(async () => handOver()),
     look: () =>
       queued(async () => {
-        const now = await store.take();
+        const now = await store.peek();
         const stretch = await unmarked(now);
         return { now, stretches: [...pending, ...(stretch ? [stretch] : [])] };
       }),

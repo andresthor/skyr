@@ -382,22 +382,71 @@ test("the files of a nested repo survive also where `.gitignore` lets every fold
   });
 });
 
+/** You make `dir` a repo of its own, and stash a new file of yours in it. */
+const stashIn = (dir: string) => {
+  commitAll(dir, {});
+  put(dir, { "mine.txt": "mine" });
+  git(dir, "stash", "-qu");
+};
+
 test.each(["sub", "sub/deep"])(
-  "what the agent takes out of the stash of %s, saved before it became a repo of its own, stays",
+  "what the agent takes out of the stash of %s, a repo since its files were saved, stays",
   async (dir) => {
-    const s = await session({ [`${dir}/a.txt`]: "1", b: "1" });
+    const s = await session({ [`${dir}/a.txt`]: "1", b: "1", gone: "1" });
     await s.edits({ b: "2" });
-    commitAll(s.at(dir), {});
-    put(s.at(dir), { "mine.txt": "mine" });
-    git(s.at(dir), "stash", "-qu");
+    stashIn(s.at(dir));
     await s.runs(() => {
       git(s.at(dir), "stash", "pop", "-q");
-      put(s.repo, { c: "1" });
+      renameSync(s.at(`${dir}/mine.txt`), s.at("moved"));
+      put(s.repo, { [`${dir}/a.txt`]: "2" });
+      rmSync(s.at("gone"));
     });
-    expect(await s.rewind()).toEqual({ back: ["b", "c"], kept: [] });
-    expect(s.read(`${dir}/mine.txt`)).toBe("mine");
+    // Whatever the command left may be from there; what it removed is not
+    expect(await s.rewind()).toEqual({
+      back: ["b", "gone"],
+      kept: ["moved", `${dir}/a.txt`],
+    });
+    expect(s.read("moved")).toBe("mine");
   },
 );
+
+test("what the agent applies from the stash of a repo inside this one stays, once that is dropped too", async () => {
+  const s = await session({ "sub/a.txt": "1" });
+  stashIn(s.at("sub"));
+  await s.runs(() => {
+    git(s.at("sub"), "stash", "apply", "-q");
+    put(s.repo, { made: "agent" });
+  });
+  await s.runs(() => git(s.at("sub"), "stash", "drop", "-q"));
+  expect(await s.rewind()).toEqual({ back: ["made"], kept: ["sub/mine.txt"] });
+});
+
+test("the agent's other work in a folder that became a repo goes back, and yours stays within reach", async () => {
+  const s = await session({ "sub/a.txt": "1", "sub/b.txt": "1" });
+  stashIn(s.at("sub"));
+  put(s.repo, { "sub/notes.txt": "my notes" });
+  await s.edits({ "sub/a.txt": "2" });
+  await s.runs(() => {
+    copyFileSync(s.at("sub/notes.txt"), s.at("copy"));
+    rmSync(s.at("sub/notes.txt"));
+    rmSync(s.at("sub/b.txt"));
+  });
+  expect(await s.rewind()).toEqual({
+    back: ["copy", "sub/a.txt", "sub/b.txt", "sub/notes.txt"],
+    kept: [],
+  });
+  expect(s.read("sub/notes.txt")).toBe("my notes");
+});
+
+test("files the agent wrote and then made a repo of go back", async () => {
+  const s = await session();
+  await s.edits({ "app/a.txt": "1" });
+  await s.runs(() => commitAll(s.at("app"), { "app.txt": "1" }));
+  expect(await s.rewind()).toEqual({
+    back: ["app/a.txt", "app/app.txt"],
+    kept: [],
+  });
+});
 
 test("the agent's copy of a file stays when you were the one to change or delete the original", async () => {
   const s = await session({ conf: "my settings", other: "1" });

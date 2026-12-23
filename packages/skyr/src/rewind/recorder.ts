@@ -87,8 +87,9 @@ const wroteOf = (by: Stretch["by"]) => (by === "command" ? [] : by);
 async function outOfStash(
   store: SnapshotStore,
   changes: readonly FileChange[],
+  { inner }: Snapshot,
 ): Promise<string[]> {
-  const stashed = await store.stashed().catch(() => undefined);
+  const stashed = await store.stashed(inner).catch(() => undefined);
   if (!stashed) return changes.map(({ path }) => path);
   if (stashed.length === 0) return [];
   const oids = changes.flatMap((c) => [oidOf(c.before), oidOf(c.after)]);
@@ -109,10 +110,14 @@ async function outOfStash(
     .map(({ path }) => path);
 }
 
+/** Whether HEAD or the stash of a repo inside the root moved, or that repo is gone. */
+const innerMoved = ({ inner = {} }: Snapshot, to: Snapshot): boolean =>
+  Object.entries(inner).some(([folder, head]) => to.inner?.[folder] !== head);
+
 /**
  * The files a command left that hold what it did not write itself: moved in from an ignored
- * folder or from outside the repo, or taken out of a stash. A rename within the saved files is
- * not one.
+ * folder or from outside the repo, or taken out of a stash or of a repo inside this one. A rename
+ * within the saved files is not one.
  */
 async function notItsOwn(
   store: SnapshotStore,
@@ -126,8 +131,9 @@ async function notItsOwn(
       after !== null && !gone.some(({ before }) => sameState(before, after)),
   );
   if (left.length === 0) return [];
-  if (await store.lostHidden(from, to)) return left.map(({ path }) => path);
-  const found = await outOfStash(store, left);
+  if (innerMoved(from, to) || (await store.lostHidden(from, to)))
+    return left.map(({ path }) => path);
+  const found = await outOfStash(store, left, to);
   for (const { path, before } of left) {
     const stats = await lstat(join(store.root, path)).catch(() => undefined);
     // A move keeps both times; an edit in place keeps only the birth time, 0 where unknown

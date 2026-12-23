@@ -205,6 +205,52 @@ test("the files of a nested repo never show up as new, not even once it stops be
   expect(await diff(store, a, await store.take())).toEqual([]);
 });
 
+test("a saved folder that becomes a repo of its own is unseen from then on, its other files too", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "nes[t]ed/deep/a.txt": "1", "nested/a.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  git(repo, "init", "-q", "nes[t]ed");
+  put(repo, { "nes[t]ed/b.txt": "1", "nested/a.txt": "2" });
+  const looked = await store.peek();
+  const b = await store.take();
+  expect(looked).toMatchObject({ tree: b.tree, hidden: b.hidden });
+  expect(b.partial).toBeUndefined();
+  expect(await changesBetween(store, a, b)).toMatchObject([
+    { path: "nes[t]ed/deep/a.txt", after: "unseen" },
+    { path: "nested/a.txt", after: { mode: "100644" } },
+  ]);
+  expect(await store.hides(b, "nes[t]ed/b.txt")).toBe(true);
+  put(repo, { "nes[t]ed/deep/a.txt": "2" });
+  expect(await store.take()).toMatchObject({ tree: b.tree });
+});
+
+test("a `.git` that is no repo hides nothing", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "sub/a.txt": "1", "other/a.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, {
+    "sub/.git/notes": "1",
+    "sub/a.txt": "2",
+    "other/.git": "1",
+    "other/a.txt": "2",
+  });
+  const changed = await diff(store, a, await store.take());
+  expect(changed).toEqual(["~other/a.txt", "~sub/a.txt"]);
+});
+
+test("a saved folder nobody may enter for a while does not stop the saving", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "locked/x.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  chmodSync(join(repo, "locked"), 0);
+  onTestFinished(() => chmodSync(join(repo, "locked"), 0o700));
+  put(repo, { "y.txt": "1" });
+  expect(await diff(store, a, await store.take())).toContain("+y.txt");
+});
+
 test("looking at a submodule does not write to it", async () => {
   const repo = gitRepo("rewind-repo-");
   commitAll(join(repo, "nested"), { "work.txt": "1" });

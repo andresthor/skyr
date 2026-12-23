@@ -382,6 +382,23 @@ test("the files of a nested repo survive also where `.gitignore` lets every fold
   });
 });
 
+test.each(["sub", "sub/deep"])(
+  "what the agent takes out of the stash of %s, saved before it became a repo of its own, stays",
+  async (dir) => {
+    const s = await session({ [`${dir}/a.txt`]: "1", b: "1" });
+    await s.edits({ b: "2" });
+    commitAll(s.at(dir), {});
+    put(s.at(dir), { "mine.txt": "mine" });
+    git(s.at(dir), "stash", "-qu");
+    await s.runs(() => {
+      git(s.at(dir), "stash", "pop", "-q");
+      put(s.repo, { c: "1" });
+    });
+    expect(await s.rewind()).toEqual({ back: ["b", "c"], kept: [] });
+    expect(s.read(`${dir}/mine.txt`)).toBe("mine");
+  },
+);
+
 test("the agent's copy of a file stays when you were the one to change or delete the original", async () => {
   const s = await session({ conf: "my settings", other: "1" });
   put(s.repo, { "notes.md": "my notes" });

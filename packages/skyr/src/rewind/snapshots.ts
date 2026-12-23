@@ -5,6 +5,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync } from "node:fs";
 import {
   appendFile,
   chmod,
@@ -241,6 +242,29 @@ const LIST_IGNORED = [
   ...["ls-files", "--others", "--ignored", "--exclude-standard"],
   ...["--directory", "-z"],
 ];
+
+/** Synchronous, as thousands of async calls in a big repo take ten times as long. */
+function isThere(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    // In a folder nobody may enter; git says so itself
+    return false;
+  }
+}
+
+/** Every folder on the way to `paths`, but for the root. */
+function foldersOf(paths: readonly string[]): Set<string> {
+  const folders = new Set<string>();
+  for (const path of paths) {
+    let end = path.lastIndexOf("/");
+    while (end > 0 && !folders.has(path.slice(0, end))) {
+      folders.add(path.slice(0, end));
+      end = path.lastIndexOf("/", end - 1);
+    }
+  }
+  return folders;
+}
 
 const joined = (items: readonly string[]) =>
   items.map((item) => `${item}\0`).join("");
@@ -500,6 +524,22 @@ export async function openSnapshots(
     );
   };
 
+  /** The folders above `files` that are a repo of their own. */
+  async function reposAbove(files: readonly string[], limit: AbortSignal) {
+    const repos: string[] = [];
+    for (const folder of foldersOf(files)) {
+      const gitDir = join(root, folder, ".git");
+      if (!isThere(gitDir)) continue;
+      // Git saves the files beside a `.git` that is no repo
+      const { stdout } = await run(["rev-parse", "--resolve-git-dir", gitDir], {
+        signal: limit,
+        accept: [128],
+      });
+      if (stdout.length > 0) repos.push(folder);
+    }
+    return repos;
+  }
+
   /**
    * Brings the index up to date with the files. `hidden` are paths on disk that git could not
    * save, folders with a slash; `complete` is false when it could not name them all.
@@ -531,9 +571,13 @@ export async function openSnapshots(
       { signal: limit },
       view,
     );
-    for (const entry of records(entries.stdout))
-      if (entry.startsWith("160000 "))
-        nested.push(entry.slice(entry.indexOf("\t") + 1));
+    const files: string[] = [];
+    for (const entry of records(entries.stdout)) {
+      const path = entry.slice(entry.indexOf("\t") + 1);
+      (entry.startsWith("160000 ") ? nested : files).push(path);
+    }
+    // Git goes on saving the files it knows in a folder that became a repo since
+    nested.push(...(await reposAbove(files, limit)));
     // Git would run a nested repo's own commands to look inside, so it is told not to
     const found = nested.filter((path) => !view.nested.has(path));
     if (found.length > 0)

@@ -101,6 +101,10 @@ export function fakeStore(root: string): SnapshotStore {
         (path) => !hiddenOf(to).has(path) && !existsSync(join(root, path)),
       ),
     lines: async (pairs) => pairs.map(() => []),
+    peek: () => Promise.reject(new Error("the fake store has no peek")),
+    patch: async () => {
+      throw new Error("the fake store makes no diffs");
+    },
     missing: async (oids) => oids.filter((oid) => !blobs.has(oid)),
     async blob(oid) {
       const content = blobs.get(oid);

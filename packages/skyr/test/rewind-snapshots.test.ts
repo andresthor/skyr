@@ -564,3 +564,193 @@ test("snapshots asked for at once are taken one after another", async () => {
   const all = await Promise.all([store.take(), store.take(), store.take()]);
   expect(new Set(all.map(({ tree }) => tree)).size).toBe(1);
 });
+
+/** The patch's lines from the first hunk on. */
+const hunks = (patch: string) => patch.slice(patch.indexOf("@@"));
+
+test("a patch is git's own diff of one file, with 3 lines around each change", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { f: "1\n2\n3\n4\n5\n6\n7\n8\n9\n", other: "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { f: "1\n2\n3\n4\nfive\n6\n7\n8\n9\n", other: "2" });
+  const b = await store.take();
+  const patch = await store.patch(a, b, "f");
+  expect(hunks(patch)).toBe(
+    "@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n",
+  );
+  expect(patch).not.toContain("other");
+  expect(await store.patch(a, a, "f")).toBe("");
+  expect(await store.patch(b, b, "f")).toBe("");
+});
+
+const ODD_NAMES = [
+  "with space.txt",
+  "*",
+  "a?[b].txt",
+  ":(glob)x",
+  "-n",
+  "ü 漢.txt",
+];
+
+test("a path is taken literally, and a file without a last newline is shown whole", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, Object.fromEntries(ODD_NAMES.map((name) => [name, "old"])));
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, Object.fromEntries(ODD_NAMES.map((name) => [name, `new ${name}`])));
+  const b = await store.take();
+  for (const name of ODD_NAMES) {
+    const patch = await store.patch(a, b, name);
+    expect(patch.match(/^diff --git /gm)).toHaveLength(1);
+    expect(patch).toContain(`+new ${name}\n\\ No newline at end of file`);
+  }
+});
+
+test("no git setting or attribute of yours changes a patch or has a command run for it", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const ran = join(scratchDir("rewind-ran-"), "ran");
+  const spy = `touch '${ran}'; cat`;
+  put(repo, { "f.txt": "1\n", ".gitattributes": "*.txt diff=spy\n" });
+  const settings = [
+    ["diff.external", spy],
+    ["diff.spy.textconv", spy],
+    ["diff.spy.command", spy],
+    ["color.ui", "always"],
+    ["color.diff", "always"],
+    ["diff.noprefix", "true"],
+    ["diff.renames", "copies"],
+    ["diff.context", "0"],
+  ];
+  for (const [key = "", value = ""] of settings) {
+    git(repo, "config", key, value);
+    git(repo, "config", "--global", key, value);
+  }
+  onTestFinished(() => {
+    for (const [key = ""] of settings)
+      git(repo, "config", "--global", "--unset", key);
+  });
+  vi.stubEnv("GIT_EXTERNAL_DIFF", spy);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { "f.txt": "2\n" });
+  const patch = await store.patch(a, await store.take(), "f.txt");
+  expect(patch).toContain("--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-1\n+2\n");
+  expect(patch).not.toContain("\x1b");
+  expect(existsSync(ran)).toBe(false);
+});
+
+test("a file that a folder replaced, or that became a link, gives only its own diff", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { turned: "file\n", linked: "file\n" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  rmSync(join(repo, "turned"));
+  put(repo, { "turned/inside": "inside\n" });
+  rmSync(join(repo, "linked"));
+  symlinkSync("seed.txt", join(repo, "linked"));
+  const b = await store.take();
+  const turned = await store.patch(a, b, "turned");
+  expect(turned).toContain("-file");
+  expect(turned).not.toContain("inside");
+  const back = await store.patch(b, a, "turned");
+  expect(back).toContain("+file");
+  expect(back).not.toContain("inside");
+  const linked = await store.patch(a, b, "linked");
+  expect(linked).toContain("-file");
+  expect(linked).toContain("+seed.txt");
+});
+
+test("a text file your attributes call binary still has its lines, also in a store from before", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "x.lock": "1\n", ".gitattributes": "*.lock -diff\n" });
+  const agent = scratchDir("rewind-agent-");
+  const before = await opened(agent, repo);
+  const attributes = join(
+    agent,
+    ...["skyr", "rewind", before.id, "info", "attributes"],
+  );
+  writeFileSync(attributes, "* -text\n");
+  const store = await opened(agent, repo, before.id);
+  const a = await store.take();
+  put(repo, { "x.lock": "2\n" });
+  const b = await store.take();
+  expect(hunks(await store.patch(a, b, "x.lock"))).toBe(
+    "@@ -1 +1 @@\n-1\n+2\n",
+  );
+  expect(await store.lines([[a, b]])).toEqual([
+    [{ path: "x.lock", added: 1, removed: 1 }],
+  ]);
+});
+
+test("a file's own text can't end its patch", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { f: "1\rdiff --git a/x b/x\n2\n" });
+  const patch = await store.patch(a, await store.take(), "f");
+  expect(patch).toContain("+2\n");
+});
+
+test("a peek sees the files as they are, and no later snapshot is any different for it", async () => {
+  const played = async (peeking: boolean) => {
+    const repo = gitRepo("rewind-repo-");
+    put(repo, { ".gitignore": "dist/\n", "dist/b.js": "1", "x.txt": "1" });
+    git(repo, "add", "-f", ".");
+    git(repo, "commit", "-qm", "dist");
+    commitAll(join(repo, "app"), { "app.txt": "1" });
+    const store = await opened(scratchDir("rewind-agent-"), repo);
+    const a = await store.take();
+    rmSync(join(repo, "dist/b.js"));
+    renameSync(join(repo, "app/.git"), join(repo, "app/git"));
+    commitAll(join(repo, "tool"), { "tool.txt": "1" });
+    put(repo, { "x.txt": "2" });
+    if (peeking) {
+      const b = await store.peek();
+      expect(await diff(store, a, b)).toEqual(
+        expect.arrayContaining(["~x.txt"]),
+      );
+      expect(await store.hides(b, "tool/tool.txt")).toBe(true);
+    }
+    renameSync(join(repo, "app/git"), join(repo, "app/.git"));
+    rmSync(join(repo, "tool/.git"), { recursive: true });
+    put(repo, { "dist/b.js": "2", "app/new.txt": "1" });
+    const c = await store.take();
+    return { tree: c.tree, hidden: c.hidden, found: await diff(store, a, c) };
+  };
+  const plain = await played(false);
+  expect(plain.found).toEqual(["+tool/tool.txt", "~dist/b.js", "~x.txt"]);
+  expect(await played(true)).toEqual(plain);
+});
+
+test("an exclude file that does not end its last line still hides what it names", async () => {
+  const repo = gitRepo("rewind-repo-");
+  writeFileSync(join(repo, ".git/info/exclude"), "secret.env");
+  put(repo, { "secret.env": "1" });
+  commitAll(join(repo, "app"), { "app.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  await store.take();
+  const b = await store.take();
+  expect(await store.hides(b, "secret.env")).toBe(true);
+  expect(await store.hides(b, "app/app.txt")).toBe(true);
+});
+
+test("a diff over 4 MiB is refused", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  put(repo, { "big.log": "0123456789\n".repeat(500_000) });
+  const b = await store.take();
+  await expect(store.patch(a, b, "big.log")).rejects.toThrow("it is over 4 MB");
+});
+
+test("a peek at a repo without any file works before the first snapshot", async () => {
+  const repo = scratchDir("rewind-repo-");
+  git(repo, "init", "-q");
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.peek();
+  put(repo, { "x.txt": "1" });
+  expect(await diff(store, a, await store.peek())).toEqual(["+x.txt"]);
+  expect(await diff(store, a, await store.take())).toEqual(["+x.txt"]);
+});

@@ -3,19 +3,21 @@
  * that would change or stay. It changes nothing; it closes with what was chosen.
  */
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import { type Glyphs, glyphsOf } from "../ui/caps.js";
 import { fitToWidth } from "../ui/fit.js";
 import { formatClock, plural } from "../ui/format.js";
 import { keyName } from "../ui/hint.js";
-import { selected, styled, type Token } from "../ui/palette.js";
+import { styled, type Token } from "../ui/palette.js";
 import {
   openPanel,
   type Panel,
   type PanelContent,
   type PanelHint,
 } from "../ui/panel.js";
+import { pickRow } from "../ui/pick-row.js";
 import { describeCause, oneLine, sanitize } from "../ui/text.js";
+import { wrapped } from "../ui/wrap.js";
 import type { RewindPlan, WorkSize } from "./plan.js";
 import type { PromptPoint } from "./session.js";
 import type { Offer } from "./taken.js";
@@ -153,10 +155,16 @@ class RewindBox implements PanelContent {
     if (step.all) return this.fileRows(groups, Number.POSITIVE_INFINITY, width);
 
     const lines = this.scopes(step).map((scope, i) =>
-      this.item(`${i + 1}  ${LABELS[scope]}`, "", i === step.picked, width),
+      pickRow(
+        this.panel.paint,
+        `${i + 1}  ${LABELS[scope]}`,
+        "",
+        i === step.picked,
+        width,
+      ),
     );
     const say = (text: string, token: Token) =>
-      lines.push("", ...this.wrapped(text, token, width));
+      lines.push("", ...wrapped(this.panel.paint, text, token, width));
     const reason = this.source.noFiles ?? step.failure;
     if (reason) say(`files stay as they are: ${reason}`, "warning");
     else if (!step.plan)
@@ -321,14 +329,19 @@ class RewindBox implements PanelContent {
   private promptRows(width: number, rows: number): string[] {
     this.rows = rows;
     const { notice } = this.source;
-    const head = notice ? [...this.wrapped(notice, "warning", width), ""] : [];
+    // Room for the blank line and the cursor's row, so neither pushes the notice's start out
+    const most = Math.max(1, rows - 2);
+    const head = notice
+      ? [...wrapped(this.panel.paint, notice, "warning", width, most), ""]
+      : [];
     const at = head.length + this.cursor;
     // On the first row the notice above it is in view too
     const highest = this.cursor === 0 ? 0 : at;
     this.top = Math.max(Math.min(this.top, highest), at - rows + 1);
     this.panel.scrollTo(this.top);
     const list = this.targets.map((target, i) =>
-      this.item(
+      pickRow(
+        this.panel.paint,
         "prompt" in target
           ? sanitize(target.prompt.text).trim() || "(empty)"
           : labelOf(target.offer),
@@ -340,12 +353,6 @@ class RewindBox implements PanelContent {
     return [...head, ...list];
   }
 
-  private wrapped(text: string, token: Token, width: number): string[] {
-    return wrapTextWithAnsi(text, Math.max(1, width - 1)).map((line) =>
-      this.ink(` ${line}`, token),
-    );
-  }
-
   private sizeOf(index: number): string {
     if (this.source.noFiles !== undefined || this.sizesFailed) return "";
     if (!this.sizes) return this.glyphs.ellipsis;
@@ -353,24 +360,6 @@ class RewindBox implements PanelContent {
     if (!size) return "files not saved";
     if (size.files === 0) return "";
     return `${plural(size.files, "file")} +${size.added} -${size.removed}`;
-  }
-
-  /** One selectable row: `text`, cut to leave room for `end` at the right edge. */
-  private item(
-    text: string,
-    end: string,
-    isSelected: boolean,
-    width: number,
-  ): string {
-    const tail = end ? `  ${end} ` : " ";
-    const room = Math.max(0, width - 3 - visibleWidth(tail));
-    const label = fitToWidth(text, room, this.glyphs.ellipsis);
-    const gap = " ".repeat(Math.max(0, room - visibleWidth(label)));
-    const row = (lead: string) =>
-      fitToWidth(` ${lead} ${label}${gap}${tail}`, width, this.glyphs.ellipsis);
-    if (!isSelected) return this.ink(row(" "), "muted");
-    const line = row(this.glyphs.now);
-    return selected(this.panel.paint, line, line);
   }
 
   /** The groups in at most `room` lines, each cut group saying how many files it leaves out. */

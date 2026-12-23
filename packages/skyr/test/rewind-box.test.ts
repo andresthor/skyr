@@ -281,3 +281,25 @@ test("a notice stands above the list, whole at any width, and gives way when you
   b.press(...Array.from({ length: 19 }, () => UP));
   expect(b.text()).toContain("Earlier rewinds");
 });
+
+const NOTICE =
+  "Earlier rewinds can't be undone right now: saving the files of /home/somebody/projects/a-rather-long-name took over 5 s. What they took is still saved.";
+
+test.each([6, 14, 16, 24, 40])(
+  "in a pane %i rows high, the first row shows the notice from its start and the cursor's row",
+  async (rows) => {
+    const b = await box({ rows, noFiles: "slow", notice: NOTICE });
+    for (const width of [30, 40, 60, 80, 100]) {
+      const frame = b.lines(width);
+      expect(frame[1]).toMatch(/^ Earlier rewinds/);
+      expect(frame.join("\n")).toContain("› three");
+    }
+  },
+);
+
+test("a notice the pane has no room for ends in an ellipsis", async () => {
+  const b = await box({ rows: 6, noFiles: "slow", notice: NOTICE });
+  expect(b.lines(40)[1]).toMatch(/…$/);
+  const tall = await box({ noFiles: "slow", notice: NOTICE });
+  expect(tall.text(200)).toContain("What they took is still saved.");
+});

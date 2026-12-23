@@ -47,7 +47,7 @@ export interface Snapshot {
   hidden: string;
   /** The repo's HEAD commit and every stash; empty in a repo with neither. */
   head: string;
-  /** Like `head`, of each folder with saved files that is a repo of its own; absent without any. */
+  /** Like `head`, of each folder that became a repo once files in it were saved; absent without any. */
   inner?: Record<string, string>;
   /** Git could not read everything, so any path missing here may have been on disk. */
   partial?: true;
@@ -247,9 +247,8 @@ const LIST_IGNORED = [
   ...["--directory", "-z"],
 ];
 
-/** Every folder on the way to `paths`, but for the root. */
-function foldersOf(paths: readonly string[]): Set<string> {
-  const folders = new Set<string>();
+/** Adds every folder on the way to `paths` to `folders`, but for the root. */
+function addFolders(folders: Set<string>, paths: readonly string[]): void {
   for (const path of paths) {
     let end = path.lastIndexOf("/");
     while (end > 0 && !folders.has(path.slice(0, end))) {
@@ -257,7 +256,6 @@ function foldersOf(paths: readonly string[]): Set<string> {
       end = path.lastIndexOf("/", end - 1);
     }
   }
-  return folders;
 }
 
 const joined = (items: readonly string[]) =>
@@ -402,6 +400,8 @@ interface View {
   excludes: string;
   /** The nested repos that `excludes` names. */
   nested: Set<string>;
+  /** Every folder that held a saved file; one of them may become a repo and stash them all. */
+  folders: Set<string>;
 }
 
 /** Whether the store `id` still exists, and with it what it saved. */
@@ -460,6 +460,7 @@ export async function openSnapshots(
     index: join(store, `${session}.index`),
     excludes: join(store, `${session}.exclude`),
     nested: new Set(),
+    folders: new Set(),
   };
   const baseInRoot = relative(root, await realpath(base));
   const ownRule =
@@ -520,8 +521,7 @@ export async function openSnapshots(
 
   /**
    * Brings the index up to date with the files. `hidden` are paths on disk that git could not
-   * save, folders with a slash; `complete` is false when it could not name them all. `files` are
-   * the saved ones.
+   * save, folders with a slash; `complete` is false when it could not name them all.
    */
   async function addAll(limit: AbortSignal, view: View = own) {
     // Git goes on saving a file it knows after a `.gitignore` names it; a secret must not be
@@ -555,6 +555,7 @@ export async function openSnapshots(
       const path = entry.slice(entry.indexOf("\t") + 1);
       (entry.startsWith("160000 ") ? nested : files).push(path);
     }
+    addFolders(view.folders, files);
     // Git would run a nested repo's own commands to look inside, so it is told not to
     const found = nested.filter((path) => !view.nested.has(path));
     if (found.length > 0)
@@ -568,7 +569,6 @@ export async function openSnapshots(
     // A `.gitignore` that lets folders back in outranks the line above, so git may not list them
     return {
       complete,
-      files,
       hidden: [...hidden, ...nested.map((path) => `${path}/`)],
     };
   }
@@ -610,10 +610,10 @@ export async function openSnapshots(
       .digest("hex");
   }
 
-  /** `headOf` each folder of `files` that became a repo after they were saved. */
-  async function innerHeads(files: readonly string[], limit: AbortSignal) {
+  /** `headOf` each of `folders` that is a repo by now. */
+  async function innerHeads(folders: Set<string>, limit: AbortSignal) {
     // Not async: in a big repo thousands of such calls take ten times as long
-    const waiting = [...foldersOf(files)].filter((folder) =>
+    const waiting = [...folders].filter((folder) =>
       existsSync(join(root, folder, ".git")),
     );
     // Else a `.git` that is no repo would give the HEAD of the repo around it
@@ -638,12 +638,13 @@ export async function openSnapshots(
     const at = Date.now();
     const limit = AbortSignal.timeout(TAKE_LIMIT_MS);
     try {
-      const { complete, files, hidden: unread } = await addAll(limit, view);
+      const { complete, hidden: unread } = await addAll(limit, view);
+      const stop = AbortSignal.any([limit, closing.signal]);
       const [tree, ignored, head, inner] = await Promise.all([
         run(["write-tree"], { signal: limit }, view),
         run(LIST_IGNORED, { signal: limit }, view),
-        headOf(root, limit),
-        innerHeads(files, limit),
+        headOf(root, stop),
+        innerHeads(view.folders, stop),
       ]);
       const paths = Buffer.concat([
         ignored.stdout,
@@ -681,6 +682,7 @@ export async function openSnapshots(
       index: join(store, `${session}.look`),
       excludes: join(store, `${session}.look.exclude`),
       nested: new Set(own.nested),
+      folders: new Set(own.folders),
     };
     try {
       await copyIndex(own.index, view.index).catch((error: unknown) => {

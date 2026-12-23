@@ -205,6 +205,43 @@ test("the files of a nested repo never show up as new, not even once it stops be
   expect(await diff(store, a, await store.take())).toEqual([]);
 });
 
+test("a saved folder nobody may enter for a while does not stop the saving", async () => {
+  const repo = gitRepo("rewind-repo-");
+  put(repo, { "locked/x.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  const a = await store.take();
+  chmodSync(join(repo, "locked"), 0);
+  onTestFinished(() => chmodSync(join(repo, "locked"), 0o700));
+  put(repo, { "y.txt": "1" });
+  expect(await diff(store, a, await store.take())).toContain("+y.txt");
+});
+
+test("a repo that a saved folder became shows when its HEAD or stash moves, in a later session too", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const agentDir = scratchDir("rewind-agent-");
+  put(repo, { "sub/deep/a.txt": "1", "no/a.txt": "1", "file/a.txt": "1" });
+  const first = await opened(agentDir, repo);
+  expect(await first.take()).not.toHaveProperty("inner");
+  // Neither of these is a repo
+  put(repo, { "no/.git/notes": "1", "file/.git": "1" });
+  commitAll(join(repo, "sub"), {});
+  const before = listing(join(repo, "sub/.git"));
+  const a = await first.take();
+  expect(Object.keys(a.inner ?? {})).toEqual(["sub"]);
+  expect(listing(join(repo, "sub/.git"))).toEqual(before);
+  put(repo, { "sub/deep/a.txt": "2" });
+  const edited = await first.take();
+  expect(edited.inner).toEqual(a.inner);
+  expect(await first.peek()).toMatchObject({ inner: a.inner });
+  await first.close();
+  const second = await opened(agentDir, repo);
+  git(join(repo, "sub"), "stash", "-q");
+  const stashed = await second.take();
+  expect(Object.keys(stashed.inner ?? {})).toEqual(["sub"]);
+  expect(stashed.inner).not.toEqual(a.inner);
+  expect(stashed.head).toBe(a.head);
+});
+
 test("looking at a submodule does not write to it", async () => {
   const repo = gitRepo("rewind-repo-");
   commitAll(join(repo, "nested"), { "work.txt": "1" });
@@ -301,6 +338,33 @@ test("no command a repo's own config names is run, the repo's or a nested one's"
   rmSync(ran, { force: true });
   put(nested, { "work.txt": "3" });
   await store.take();
+  expect(existsSync(ran)).toBe(false);
+});
+
+test("nor one of a repo that a saved folder became, nor a hook of it", async () => {
+  const repo = gitRepo("rewind-repo-");
+  const inner = join(repo, "sub");
+  put(inner, { "a.txt": "1" });
+  const store = await opened(scratchDir("rewind-agent-"), repo);
+  commitAll(inner, { ".gitattributes": "* filter=spy diff=spy\n" });
+  put(inner, { "a.txt": "2" });
+  git(inner, "stash", "-q");
+  const ran = join(scratchDir("rewind-ran-"), "ran");
+  const spy = join(scratchDir("rewind-spy-"), "spy");
+  writeFileSync(spy, `#!/bin/sh\ntouch '${ran}'\n`);
+  chmodSync(spy, 0o755);
+  for (const key of [
+    ...["filter.spy.clean", "filter.spy.smudge", "diff.spy.textconv"],
+    ...["diff.external", "core.fsmonitor", "core.pager", "gpg.program"],
+  ])
+    git(inner, "config", key, spy);
+  git(inner, "config", "log.showSignature", "true");
+  put(inner, { ".git/hooks/post-index-change": `#!/bin/sh\ntouch '${ran}'\n` });
+  chmodSync(join(inner, ".git/hooks/post-index-change"), 0o755);
+  const a = await store.take();
+  expect(Object.keys(a.inner ?? {})).toEqual(["sub"]);
+  const paths = (await store.stashed(a.inner)).map(({ path }) => path);
+  expect(paths).toContain("sub/a.txt");
   expect(existsSync(ran)).toBe(false);
 });
 

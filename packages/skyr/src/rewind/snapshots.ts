@@ -5,6 +5,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
   appendFile,
   chmod,
@@ -46,6 +47,8 @@ export interface Snapshot {
   hidden: string;
   /** The repo's HEAD commit and every stash; empty in a repo with neither. */
   head: string;
+  /** Like `head`, of each folder that became a repo once files in it were saved; absent without any. */
+  inner?: Record<string, string>;
   /** Git could not read everything, so any path missing here may have been on disk. */
   partial?: true;
 }
@@ -120,8 +123,10 @@ export interface SnapshotStore {
   blob(oid: string): Promise<Buffer>;
   /** The contents of `oids`, empty for a binary one, without those over 4 MiB or not in the store. */
   texts(oids: readonly string[]): Promise<Map<string, string>>;
-  /** Every file version in the repo's stashes, with its text as `texts` would give it. */
-  stashed(): Promise<{ path: string; oid: string; text?: string }[]>;
+  /** Every file version in the stashes of the repo and of `inner`, with its text as `texts` has it. */
+  stashed(
+    inner?: Snapshot["inner"],
+  ): Promise<{ path: string; oid: string; text?: string }[]>;
   /** The blob ids of all files in `snapshot`, but for what a cut-off restore left half done. */
   contents(snapshot: Snapshot): Promise<Set<string>>;
   /** Whether `snapshot` could not have held `path`: ignored, in a nested repo or unreadable. */
@@ -241,6 +246,17 @@ const LIST_IGNORED = [
   ...["ls-files", "--others", "--ignored", "--exclude-standard"],
   ...["--directory", "-z"],
 ];
+
+/** Adds every folder on the way to `paths` to `folders`, but for the root. */
+function addFolders(folders: Set<string>, paths: readonly string[]): void {
+  for (const path of paths) {
+    let end = path.lastIndexOf("/");
+    while (end > 0 && !folders.has(path.slice(0, end))) {
+      folders.add(path.slice(0, end));
+      end = path.lastIndexOf("/", end - 1);
+    }
+  }
+}
 
 const joined = (items: readonly string[]) =>
   items.map((item) => `${item}\0`).join("");
@@ -384,6 +400,8 @@ interface View {
   excludes: string;
   /** The nested repos that `excludes` names. */
   nested: Set<string>;
+  /** Every folder that held a saved file; one of them may become a repo and stash them all. */
+  folders: Set<string>;
 }
 
 /** Whether the store `id` still exists, and with it what it saved. */
@@ -442,6 +460,7 @@ export async function openSnapshots(
     index: join(store, `${session}.index`),
     excludes: join(store, `${session}.exclude`),
     nested: new Set(),
+    folders: new Set(),
   };
   const baseInRoot = relative(root, await realpath(base));
   const ownRule =
@@ -531,9 +550,12 @@ export async function openSnapshots(
       { signal: limit },
       view,
     );
-    for (const entry of records(entries.stdout))
-      if (entry.startsWith("160000 "))
-        nested.push(entry.slice(entry.indexOf("\t") + 1));
+    const files: string[] = [];
+    for (const entry of records(entries.stdout)) {
+      const path = entry.slice(entry.indexOf("\t") + 1);
+      (entry.startsWith("160000 ") ? nested : files).push(path);
+    }
+    addFolders(view.folders, files);
     // Git would run a nested repo's own commands to look inside, so it is told not to
     const found = nested.filter((path) => !view.nested.has(path));
     if (found.length > 0)
@@ -571,17 +593,58 @@ export async function openSnapshots(
     throw new TooBigError(false);
   }
 
+  /** Says where HEAD and the stashes of the repo in `dir` are; throws where git finds none. */
+  async function headOf(
+    dir: string,
+    limit: AbortSignal,
+    env: Record<string, string> = {},
+  ) {
+    const read = (args: readonly string[]) =>
+      git(args, { cwd: dir, env, signal: limit });
+    const [commit, stashes] = await Promise.all([
+      read(["rev-parse", "--revs-only", "HEAD"]),
+      read(LIST_STASHES),
+    ]);
+    return createHash("sha256")
+      .update(`${textOf(commit)}\n${textOf(stashes)}`)
+      .digest("hex");
+  }
+
+  /** `headOf` each of `folders` that is a repo by now. */
+  async function innerHeads(folders: Set<string>, limit: AbortSignal) {
+    // Not async: in a big repo thousands of such calls take ten times as long
+    const waiting = [...folders].filter((folder) =>
+      existsSync(join(root, folder, ".git")),
+    );
+    // Else a `.git` that is no repo would give the HEAD of the repo around it
+    const env = { GIT_CEILING_DIRECTORIES: root };
+    const heads: [string, string][] = [];
+    const work = async () => {
+      for (let dir = waiting.pop(); dir !== undefined; dir = waiting.pop()) {
+        try {
+          heads.push([dir, await headOf(join(root, dir), limit, env)]);
+        } catch {
+          // Not a repo, or not one git may use
+          limit.throwIfAborted();
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, work));
+    return Object.fromEntries(heads);
+  }
+
   let hidden: { paths: Buffer; oid: string } | undefined;
   async function take(view: View): Promise<Snapshot> {
     const at = Date.now();
     const limit = AbortSignal.timeout(TAKE_LIMIT_MS);
     try {
       const { complete, hidden: unread } = await addAll(limit, view);
-      const [tree, ignored, commit, stashes] = await Promise.all([
+      const stop = AbortSignal.any([limit, closing.signal]);
+      const [tree, ignored, head, inner] = await Promise.all([
         run(["write-tree"], { signal: limit }, view),
         run(LIST_IGNORED, { signal: limit }, view),
-        git(["rev-parse", "--revs-only", "HEAD"], { cwd: root, signal: limit }),
-        git(LIST_STASHES, { cwd: root, signal: limit }),
+        headOf(root, stop),
+        innerHeads(view.folders, stop),
       ]);
       const paths = Buffer.concat([
         ignored.stdout,
@@ -600,9 +663,8 @@ export async function openSnapshots(
         at,
         tree: textOf(tree),
         hidden: hidden.oid,
-        head: createHash("sha256")
-          .update(`${textOf(commit)}\n${textOf(stashes)}`)
-          .digest("hex"),
+        head,
+        ...(Object.keys(inner).length > 0 ? { inner } : {}),
         ...(complete ? {} : { partial: true as const }),
       };
     } catch (error: unknown) {
@@ -620,6 +682,7 @@ export async function openSnapshots(
       index: join(store, `${session}.look`),
       excludes: join(store, `${session}.look.exclude`),
       nested: new Set(own.nested),
+      folders: new Set(own.folders),
     };
     try {
       await copyIndex(own.index, view.index).catch((error: unknown) => {
@@ -703,19 +766,31 @@ export async function openSnapshots(
   }
 
   type Stashed = Awaited<ReturnType<SnapshotStore["stashed"]>>;
-  let stash: { commits: string; files: Promise<Stashed> } | undefined;
-  async function stashed(): Promise<Stashed> {
+  /** By folder, "" for the repo itself. */
+  const stashes = new Map<
+    string,
+    { commits: string; files: Promise<Stashed> }
+  >();
+  async function stashedIn(folder: string): Promise<Stashed> {
     const signal = AbortSignal.any([
       closing.signal,
       AbortSignal.timeout(TAKE_LIMIT_MS),
     ]);
     const read: typeof run = (args, call = {}) =>
-      git(args, { ...call, cwd: root, signal });
+      git(args, { ...call, cwd: join(root, folder), signal });
     const commits = textOf(await read(LIST_STASH_PARENTS));
+    let known = stashes.get(folder);
     // Kept also when it failed: a stash too big to read once would hold up every command
-    if (stash?.commits !== commits)
-      stash = { commits, files: readStashes(commits.split("\n"), read) };
-    return stash.files;
+    if (known?.commits !== commits) {
+      const files = readStashes(commits.split("\n"), read);
+      known = { commits, files };
+      stashes.set(folder, known);
+    }
+    const prefix = folder && `${folder}/`;
+    return (await known.files).map((file) => ({
+      ...file,
+      path: `${prefix}${file.path}`,
+    }));
   }
 
   async function readStashes(
@@ -835,7 +910,8 @@ export async function openSnapshots(
       return new Set(files.map((entry) => entry.split(/[ \t]/, 3)[2] ?? ""));
     },
     texts: (oids) => texts(oids),
-    stashed,
+    stashed: async (inner = {}) =>
+      (await Promise.all(["", ...Object.keys(inner)].map(stashedIn))).flat(),
     hides,
     async close() {
       closing.abort();

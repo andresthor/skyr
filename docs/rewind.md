@@ -45,6 +45,10 @@ A file goes back only if every change to it since the agent first touched it was
 - **It came from git:** a command that moved HEAD or the stash, such as `git pull` or
   `git stash pop`, or that took it out of a stash. That includes a file one `bash` call both wrote
   and committed.
+- **It may have come from a repo inside this one:** a command that moved that repo's HEAD or stash left
+  it in the repo's folder, or as a new file elsewhere. So a file there that the agent both wrote and
+  committed in one `bash` call stays as the agent left it. This is about a folder that became a repo
+  after skyr had saved files in it, by you or by the agent; the agent's other work there goes back.
 - **It was ignored, unreadable or in a nested repo** at some point since.
 - **It may have been moved in** from an ignored folder or from outside the repo, so it could be the
   only copy. A `bash` call that also removed an ignored file or folder keeps everything it wrote,

@@ -87,8 +87,9 @@ const wroteOf = (by: Stretch["by"]) => (by === "command" ? [] : by);
 async function outOfStash(
   store: SnapshotStore,
   changes: readonly FileChange[],
+  { inner }: Snapshot,
 ): Promise<string[]> {
-  const stashed = await store.stashed().catch(() => undefined);
+  const stashed = await store.stashed(inner).catch(() => undefined);
   if (!stashed) return changes.map(({ path }) => path);
   if (stashed.length === 0) return [];
   const oids = changes.flatMap((c) => [oidOf(c.before), oidOf(c.after)]);
@@ -110,9 +111,30 @@ async function outOfStash(
 }
 
 /**
+ * The files of `changes` that git may have brought in from a repo inside the root, as its HEAD or
+ * stash moved or it is gone: those in its folder, and new ones elsewhere, moved on from there.
+ */
+function outOfInner(
+  changes: readonly FileChange[],
+  { inner = {} }: Snapshot,
+  to: Snapshot,
+): FileChange[] {
+  const moved = Object.keys(inner).filter(
+    (folder) => to.inner?.[folder] !== inner[folder],
+  );
+  if (moved.length === 0) return [];
+  return changes.filter(
+    ({ path, before, after }) =>
+      after !== null &&
+      (before === null ||
+        moved.some((folder) => path.startsWith(`${folder}/`))),
+  );
+}
+
+/**
  * The files a command left that hold what it did not write itself: moved in from an ignored
- * folder or from outside the repo, or taken out of a stash. A rename within the saved files is
- * not one.
+ * folder or from outside the repo, or taken out of a stash or of a repo inside this one. A rename
+ * within the saved files is not one.
  */
 async function notItsOwn(
   store: SnapshotStore,
@@ -121,13 +143,18 @@ async function notItsOwn(
 ): Promise<string[]> {
   const [changes = []] = await store.changes([[from, to]]);
   const gone = changes.filter(({ after }) => after === null);
+  const brought = outOfInner(changes, from, to);
   const left = changes.filter(
-    ({ after }) =>
-      after !== null && !gone.some(({ before }) => sameState(before, after)),
+    (change) =>
+      // No rename: what went may have been the agent's copy of it
+      brought.includes(change) ||
+      (change.after !== null &&
+        !gone.some(({ before }) => sameState(before, change.after))),
   );
   if (left.length === 0) return [];
   if (await store.lostHidden(from, to)) return left.map(({ path }) => path);
-  const found = await outOfStash(store, left);
+  const found = await outOfStash(store, left, to);
+  for (const { path } of brought) if (!found.includes(path)) found.push(path);
   for (const { path, before } of left) {
     const stats = await lstat(join(store.root, path)).catch(() => undefined);
     // A move keeps both times; an edit in place keeps only the birth time, 0 where unknown
